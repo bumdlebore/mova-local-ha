@@ -6,6 +6,8 @@ import zlib
 from dataclasses import astuple, dataclass
 
 HEADER_SIZE = 27
+# fork hardening: a 2,000 x 2,000 map (100 m square at 50 mm) inflates to about 4 MiB; a zlib bomb stops here
+MAX_INFLATED = 32 << 20
 # map id, frame id, type, robot x/y/angle, charger x/y/angle, grid, width, height, left, top.
 # Signedness of robot and charger x/y is not in the spec; signed like the origin fields.
 _HEADER = struct.Struct("<HHBhhhhhhHHHhh")
@@ -36,9 +38,15 @@ def _inflate(text):
         raise ValueError("frame text must be str")
     text = text.strip().replace("-", "+").replace("_", "/")
     try:
-        return zlib.decompress(base64.b64decode(text + "=" * (-len(text) % 4), validate=True))
+        inflate = zlib.decompressobj()
+        raw = inflate.decompress(base64.b64decode(text + "=" * (-len(text) % 4), validate=True), MAX_INFLATED)
     except (binascii.Error, zlib.error) as e:
         raise ValueError(f"undecodable frame: {e.__class__.__name__}") from None
+    if inflate.unconsumed_tail:
+        raise ValueError("frame inflates past MAX_INFLATED")
+    if not inflate.eof:  # zlib.decompress raised on this before the cap: keep refusing a truncated frame
+        raise ValueError("undecodable frame: truncated")
+    return raw
 
 
 def decode(text) -> Frame:

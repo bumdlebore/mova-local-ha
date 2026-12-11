@@ -23,6 +23,7 @@ ROBOT_PREFIX = "device_"
 KEEPALIVE_FACTOR = 1.5  # MQTT 3.1.1 §3.1.2.10
 CONNECT_TIMEOUT = 10.0  # inferred: seconds a fresh socket may take to send CONNECT
 HANDSHAKE_TIMEOUT = 10.0  # inferred: seconds for the TLS handshake after the TCP accept
+PRE_CONNECT_MAX = 16 * 1024  # fork hardening: bytes buffered before CONNECT parses; a robot CONNECT is well under 1 KiB
 MAX_PEERS = 64  # per-peer counters kept; later peers are added up under "other" (a LAN scan cannot grow it)
 _DID = re.compile(r"-?[0-9]{1,20}")  # some robots have a negative DID: client id device_-<digits> (issue #1)
 # CONNACK return codes
@@ -259,6 +260,10 @@ class Broker:
         self._open.add(s)
         peer = _peer_ip((writer.get_extra_info("peername") or ("",))[0]) or "?"
         self._count(peer, "tcp_accepted")
+        if not self._admits(peer):
+            log.info("connection from an address other than device_ip closed before TLS")  # R6: no address
+            self._drop(s)
+            return
         try:
             # first await of the connection: the ClientHello must reach the TLS layer, not the plain reader
             await writer.start_tls(self._ssl, ssl_handshake_timeout=HANDSHAKE_TIMEOUT)
@@ -274,6 +279,21 @@ class Broker:
         finally:
             self._drop(s)
 
+    def _admits(self, peer):
+        """False for an address the CONNECT check would refuse anyway (fork hardening): with integration_api off and
+        every robot pinned to a device_ip, only those addresses get a TLS handshake and MQTT parsing. Read per
+        connection, so a device_ip changed at run time applies to the next one."""
+        if self.integration_api:
+            return True
+        allowed = set()
+        for sl in self._slots:
+            if not sl.device_ip:
+                return True  # an unpinned robot can only be told apart by its DID, later
+            ip = _peer_ip(sl.device_ip)
+            if ip is not None:  # an unparseable device_ip admits no one, as _match
+                allowed.add(ip)
+        return peer in allowed
+
     def _drop(self, s):
         self._open.discard(s)
         s.close()
@@ -286,8 +306,12 @@ class Broker:
             self._notify(slot, False)
 
     async def _serve(self, s):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CONNECT_TIMEOUT  # fork hardening: one deadline for the whole login, not per read
         buf, timeout = b"", CONNECT_TIMEOUT
         while True:
+            if s.client_id is None:
+                timeout = max(deadline - loop.time(), 0)
             data = await asyncio.wait_for(s.reader.read(65536), timeout)
             if not data:
                 return
@@ -301,6 +325,8 @@ class Broker:
                     timeout = pkt.keepalive * self._keepalive_factor or None
                 elif not self._packet(s, pkt):
                     return
+            if s.client_id is None and len(buf) > PRE_CONNECT_MAX:
+                raise m.ProtocolError("too much data before CONNECT")
 
     def _refuse(self, s, code, why):
         s.writer.write(m.build_connack(code))

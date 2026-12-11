@@ -2,6 +2,14 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.3.16.1 (bumdlebore fork)
+
+Three hardening changes on top of upstream 0.3.16. Tests: `tests/test_fork_hardening.py`.
+
+- With `integration_api` off and every robot's `device_ip` set, the robot port (19974) closes a connection from any other address before the TLS handshake. Before, any LAN device got a handshake and MQTT parsing, and was refused only at CONNECT.
+- Before CONNECT, a connection may buffer 16 KiB, not 2 MiB, and has one 10-second deadline for the whole login instead of a fresh timeout per read.
+- A map frame may inflate to at most 32 MiB (`frames.MAX_INFLATED`). Before, a small zlib bomb could inflate without limit.
+
 ## 0.3.16
 
 A camera that was never activated in the vendor app can get a first PIN on the setup page without editing `setup.json`. Reading the PIN state now records that the robot has no PIN when it answers `no_pin` and the add-on has no PIN of its own. As two users found, the robot takes a first PIN only after the button step: switch the button reset on, press Dock 3 times, wait for the voice prompt, then set the PIN. Once the robot takes the PIN, the add-on switches the button reset off again. Reported in [#15](https://github.com/JustAnotherPU/mova-local-ha/issues/15) and [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2).
