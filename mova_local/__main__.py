@@ -169,6 +169,23 @@ def primary_ipv4(info):
     return None
 
 
+def primary_dns_ipv4(info):
+    """The first IPv4 DNS server of the primary interface in a Supervisor /network/info answer, or None.
+    Fork: the setup page's DNS check asks this server instead of the default gateway, because a network that hands
+    out its own DNS server (a Pi-hole) gives the robot that server, while the gateway answers with the cloud's
+    address. Loopback is skipped: from this host-network container it is not the server the robot asks."""
+    for iface in (info or {}).get("interfaces") or []:
+        if isinstance(iface, dict) and iface.get("primary"):
+            for server in ((iface.get("ipv4") or {}).get("nameservers") or []):
+                try:
+                    ip = ipaddress.IPv4Address(str(server))
+                except ValueError:
+                    continue
+                if not ip.is_loopback:
+                    return str(ip)
+    return None
+
+
 async def find_advertise_host():
     """D1: Supervisor network info first, else the default-route address. Shown on the page for confirmation."""
     info = await supervisor_get("/network/info")
@@ -351,7 +368,8 @@ async def run_preflight(app):
         bind_host=cfg.bind_host, dns_names=dns_names(cfg), dns_overrides=dns_overrides(cfg), cert_file=cfg.tls_cert_file,
         key_file=cfg.tls_key_file,
         broker_stats=None if app.setup_mode else BrokerStats(app), mqtt_probe=mqtt_probe(cfg),
-        entity_owner=entity_owners(app), hub=HubCheck(app) if app.hub is not None else None)
+        entity_owner=entity_owners(app), hub=HubCheck(app) if app.hub is not None else None,
+        resolver=primary_dns_ipv4(await supervisor_get("/network/info")))  # fork: None falls back to the gateway
     busy = app.camera.viewers > 0
     results = await preflight.run_all(ctx)
     held = [r for r in app.port_results if (r.detail.get("port"), r.detail.get("proto")) in app.held]

@@ -337,7 +337,8 @@ async def _check_name(resolver, name, expected, port, timeout):
     if rcode:
         return fail("server_error", f"{resolver} answered with error code {rcode}", rcode=rcode)
     if expected not in ips:
-        return fail("wrong_answer", f"answers {', '.join(ips) or 'no address'} instead of {expected}", answers=ips)
+        return fail("wrong_answer", f"{resolver} answers {', '.join(ips) or 'no address'} instead of {expected}",
+                    answers=ips)
     return Result(rid, True, "ok", f"{name} answers {expected}", {**detail, "answers": ips})
 
 

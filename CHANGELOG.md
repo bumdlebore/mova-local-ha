@@ -2,6 +2,10 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.3.16.2 (bumdlebore fork)
+
+The setup page's DNS check asks Home Assistant's own DNS server instead of the default gateway. On a network that hands out a separate DNS server, such as a Pi-hole, the robot asks that server and connects, while the gateway answers with the cloud's address, so the check failed on a working setup. The server comes from the primary interface in the Supervisor's network info. Without a Supervisor, or without an IPv4 DNS server there, the check still asks the gateway. A wrong answer now names the server that gave it, as the other DNS outcomes already did. Tests: `tests/test_fork_dns_check.py`.
+
 ## 0.3.16.1 (bumdlebore fork)
 
 Three hardening changes on top of upstream 0.3.16. Tests: `tests/test_fork_hardening.py`.
