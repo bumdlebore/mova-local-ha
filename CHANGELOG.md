@@ -2,6 +2,12 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.3.16.3 (bumdlebore fork)
+
+The map page is rebuilt around the map. Tap a room on the map, or pick it from the list, and one card holds its name, floor and (with Customised cleaning on) its cleaning settings, saved with one button. The name is a list of the robot's room types plus your own name. A new name sends the floor again, because the robot drops a room's floor when its type changes. A map edit sent before the robot has uploaded the last one is asked again every 4 seconds for up to 40 seconds instead of failing. Everything else moved into tabs under the map: Zones, Floor (carpets, furniture, walls), Schedules (shortcuts, cruise, do not disturb) and Map (maps, undo, backups, destructive edits). The drawing tool sits under the map and opens its tab; while "Pick a room" is chosen a swipe on the map scrolls the page. The legend folds away. Wide screens show the map and the tabs side by side. On a phone the Rooms tab is about 2 screens long with 20 buttons, where the page was 13 screens with 132.
+
+Fixed: the page had two `doSelectMap` functions and two elements with the id `map-select`, so a click on the Maps dropdown sent a map select to the robot, and the destructive section's "Select this map" button did nothing. One map picker remains, on the Map tab, using `POST /api/mapedit/select`. Tests: the fork section at the end of `tests/test_ui_map.py`.
+
 ## 0.3.16.2 (bumdlebore fork)
 
 The setup page's DNS check asks Home Assistant's own DNS server instead of the default gateway. On a network that hands out a separate DNS server, such as a Pi-hole, the robot asks that server and connects, while the gateway answers with the cloud's address, so the check failed on a working setup. The server comes from the primary interface in the Supervisor's network info. Without a Supervisor, or without an IPv4 DNS server there, the check still asks the gateway. A wrong answer now names the server that gave it, as the other DNS outcomes already did. Tests: `tests/test_fork_dns_check.py`.

@@ -1,11 +1,14 @@
 :root { color-scheme: light dark; --ink: #1d2733; --muted: #5b6673; --bg: #ffffff; --line: #c9d1da;
   --nogo: #c62828; --nomop: #1565c0; --wall: #6a1b9a; --split: #ef6c00; --robot: #2e7d32; --focus: #0b57d0;
-  --sill: #00796b; --curtain: #ad1457; --low: #5d4037; --carpet: #827717; --furn: #546e7a; }
+  --sill: #00796b; --curtain: #ad1457; --low: #5d4037; --carpet: #827717; --furn: #546e7a; --on-focus: #ffffff;
+  --pick-bg: #e8f0fe; }
 @media (prefers-color-scheme: dark) {
   :root { --ink: #e6ebf0; --muted: #a9b3be; --bg: #15191e; --line: #3a434d;
     --nogo: #ff6b6b; --nomop: #64b5f6; --wall: #ce93d8; --split: #ffb74d; --robot: #81c784; --focus: #8ab4f8;
-    --sill: #4db6ac; --curtain: #f48fb1; --low: #bcaaa4; --carpet: #d4e157; --furn: #b0bec5; }
+    --sill: #4db6ac; --curtain: #f48fb1; --low: #bcaaa4; --carpet: #d4e157; --furn: #b0bec5; --on-focus: #15191e;
+    --pick-bg: #1f2a3a; }
 }
+[hidden] { display: none !important; }  /* .field and .row set display, which would beat the attribute */
 body { margin: 0; padding: 1rem; font: 16px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); }
 header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1rem; }
 h1 { margin: 0; font-size: 1.5rem; }
@@ -16,21 +19,32 @@ section { max-width: 72rem; }
 .warn { font-weight: 600; border-left: 4px solid var(--nogo); padding-left: .5rem; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin: .4rem 0; }
 button, input, select { font: inherit; }
-button { padding: .3rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: transparent;
-  color: inherit; cursor: pointer; }
+button { min-height: 2.25rem; padding: .3rem .8rem; border: 1px solid var(--line); border-radius: 6px;
+  background: transparent; color: inherit; cursor: pointer; }
+select, input[type="text"], input[type="number"], input[type="time"] { min-height: 2.25rem; }
+@media (pointer: coarse) {
+  button, select, input[type="text"], input[type="number"], input[type="time"] { min-height: 2.75rem; }
+}
+button.primary { background: var(--focus); border-color: var(--focus); color: var(--on-focus); font-weight: 600;
+  padding: .3rem 1.6rem; }
+::selection { background: var(--pick-bg); color: var(--ink); }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap; }
 button:disabled, fieldset:disabled { opacity: .55; cursor: not-allowed; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 input[type="number"] { width: 7rem; }
-fieldset { border: 1px solid var(--line); border-radius: 8px; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; padding: .5rem 1rem 1rem; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; }
 th, td { border-bottom: 1px solid var(--line); padding: .3rem .5rem; text-align: left; vertical-align: top; }
 td .row { margin: 0; }
 caption { text-align: left; color: var(--muted); }
 
-#stage { position: relative; display: inline-block; width: min(100%, 48rem); border: 1px solid var(--line); }
+#stage { position: relative; display: block; width: 100%; max-width: 48rem; border: 1px solid var(--line); }
 #map-img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
-#overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+/* Picking a room lets a swipe on the map scroll the page; only a drawing tool takes the touch. */
+#overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: manipulation; cursor: pointer; }
+#stage.drawing #overlay { touch-action: none; cursor: crosshair; }
 #overlay text { fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: .2em; }
 #overlay rect, #overlay line, #overlay circle, #overlay ellipse { vector-effect: non-scaling-stroke; }
 
@@ -56,6 +70,9 @@ caption { text-align: left; color: var(--muted); }
 .robot, .dock { fill: var(--robot); stroke: var(--bg); stroke-width: 2; }
 .dock { fill: var(--muted); }
 .room-label.hidden-room { font-style: italic; }
+.room-label.picked { font-weight: 700; }
+.room-picked { fill: none; stroke: var(--focus); stroke-width: 5; stroke-linecap: round; }
+rect.room-picked { stroke-dasharray: 10 5; }
 
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; }
 .swatch { display: inline-block; width: 1.6rem; height: .9rem; margin-right: .4rem; vertical-align: middle;
@@ -70,3 +87,39 @@ caption { text-align: left; color: var(--muted); }
 .swatch.carpet { border: 2px dashed var(--carpet); }
 .swatch.furniture { border: 2px solid var(--furn); }
 .swatch.fp-wall { height: 0; border: 1px solid var(--muted); }
+.swatch.picked-room { border: 4px solid var(--focus); }
+
+/* ---- layout: the map, then the tabs; side by side on a wide screen */
+header { margin-bottom: .5rem; }
+#layout { display: grid; gap: 1rem 2rem; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 60rem) {
+  #layout { grid-template-columns: minmax(0, 1.25fr) minmax(24rem, 1fr); align-items: start; }
+  #map-pane { position: sticky; top: .5rem; }
+}
+#map-pane section, #work section { max-width: none; }
+.tools { margin-top: .6rem; }
+.tools select { flex: 1 1 14rem; max-width: 24rem; }
+details.key summary, details#room-more summary { cursor: pointer; padding: .5rem 0; color: var(--muted); }
+details.key[open] summary, details#room-more[open] summary { color: var(--ink); }
+
+#tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+#tabs [role="tab"] { flex: 1 0 auto; border: 0; border-bottom: 3px solid transparent; border-radius: 0;
+  padding: .3rem .5rem; color: var(--muted); min-height: 2.75rem; }
+#tabs [role="tab"][aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--focus); }
+[role="tabpanel"] > section:first-child > h2:first-child, [role="tabpanel"] > h2:first-child { margin-top: 1rem; }
+
+/* ---- rooms: the picked room's card, then the list */
+#room-card { margin: 1rem 0; padding: .75rem 1rem 1rem; border: 1px solid var(--line); border-radius: 10px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.card-head h2 { margin: 0; border: 0; font-size: 1.25rem; }
+.field { display: grid; grid-template-columns: minmax(7rem, 10rem) minmax(0, 18rem); align-items: center;
+  gap: .4rem .75rem; margin: .5rem 0; }
+.field select, .field input { width: 100%; }
+#room-clean { margin: .5rem 0 1rem; }
+#room-save-note { flex: 1 1 12rem; }
+.room-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.room-list li { border-bottom: 1px solid var(--line); }
+.room-list button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 1rem;
+  min-height: 2.75rem; border: 0; border-radius: 0; padding: .5rem .25rem; text-align: left; }
+.room-list button .note { font-size: .9rem; }
+.room-list button[aria-current="true"] { background: var(--pick-bg); font-weight: 600; }
