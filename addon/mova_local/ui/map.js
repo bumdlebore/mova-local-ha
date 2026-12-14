@@ -876,7 +876,8 @@ function renderRoomCard() {
   $("room-order").textContent = r.hidden ? "Hidden rooms are not in the cleaning order." :
     n >= 0 ? "Cleaned " + (n + 1) + " of " + order.length + "." : "Not in the cleaning order yet.";
   $("room-up").disabled = $("room-down").disabled = r.hidden || !(info && info.map);
-  $("room-save-note").textContent = "";
+  // no per-room settings yet (no live map since the add-on started): a new name could not send the floor back
+  $("room-save-note").textContent = !("material" in set) ? sentence(UNKNOWN_FLOOR) : "";
   showNameAndFloor();
 }
 
@@ -1337,7 +1338,11 @@ async function doSendFurniture() {
 const CLEAN_KEYS = {"room-su": ["suction", "suction"], "room-wa": ["water", "water_level"], "room-ti": ["times", "times"],
                     "room-mo": ["mode", "mode"], "room-ro": ["route", "route"], "room-mw": ["mop_water", "mop_water"],
                     "room-me": ["mop_effect", "mop_effect"], "room-mt": ["mop_temp", "mop_temp"]};
-const WAIT_TEXT = /^waiting for the robot to upload/;  // mapedit's refusal while the last map edit is not back yet
+const WAIT_TEXT = /^waiting for the robot to upload/;
+const UNKNOWN_FLOOR = "the page learns this room's floor when the robot sends a live map, usually during its next " +
+  "run. Until then the name stays as it is, because the robot clears a room's floor when its type changes.";  // mapedit's refusal while the last map edit is not back yet
+
+function sentence(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
 
 function pause(ms) { return new Promise(done => setTimeout(done, ms)); }
 
@@ -1369,7 +1374,13 @@ async function doRoomSave() {
     renamed = true;
     steps.push(["name", () => patiently(() => post("api/mapedit/room/type", {map_id: mapId, room: r.id, type: Number(pick)}))]);
   }
-  // The robot drops a room's floor when its type changes (rooms.py), so a new name sends the floor again.
+  // The robot drops a room's floor when its type changes (rooms.py), so a new name sends the floor again. Without
+  // the robot's per-room settings there is no floor to send back: send nothing.
+  if (renamed && !("material" in set)) {
+    say("Not saved: " + UNKNOWN_FLOOR);
+    $("room-save-note").textContent = sentence(UNKNOWN_FLOOR);
+    return;
+  }
   const material = int("room-floor"), direction = int("room-dir");
   if (material !== null && (renamed || material !== set.material || (material === 1 && direction !== set.direction))) {
     const body = {room: r.id, material};

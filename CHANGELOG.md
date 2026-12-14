@@ -2,6 +2,10 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.3.16.4 (bumdlebore fork)
+
+The map page refuses a new room name while it does not know that room's floor, and sends nothing. The robot clears a room's floor when its type changes, and Save sends the floor back after a new name, but there is no floor to send back until the robot's per-room settings arrive with a live map. After an add-on restart that can take until the robot's next run. The room card says so before Save is pressed, and the save note now sits above the Save button. Test: `test_a_new_name_waits_until_the_rooms_floor_is_known`.
+
 ## 0.3.16.3 (bumdlebore fork)
 
 The map page is rebuilt around the map. Tap a room on the map, or pick it from the list, and one card holds its name, floor and (with Customised cleaning on) its cleaning settings, saved with one button. The name is a list of the robot's room types plus your own name. A new name sends the floor again, because the robot drops a room's floor when its type changes. A map edit sent before the robot has uploaded the last one is asked again every 4 seconds for up to 40 seconds instead of failing. Everything else moved into tabs under the map: Zones, Floor (carpets, furniture, walls), Schedules (shortcuts, cruise, do not disturb) and Map (maps, undo, backups, destructive edits). The drawing tool sits under the map and opens its tab; while "Pick a room" is chosen a swipe on the map scrolls the page. The legend folds away. Wide screens show the map and the tabs side by side. On a phone the Rooms tab is about 2 screens long with 20 buttons, where the page was 13 screens with 132.

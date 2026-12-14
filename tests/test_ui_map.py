@@ -732,3 +732,15 @@ def test_tabs_are_tabs_and_one_map_picker_remains():
     ids = re.findall(r'\bid="([^"]+)"', HTML)
     assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)  # map-select was used twice
     assert len(re.findall(r"^async function doSelectMap\(", JS, re.M)) == 1 and 'id="map-pick"' not in HTML
+
+
+def test_a_new_name_waits_until_the_rooms_floor_is_known():
+    # The robot drops a room's floor when its type changes, and Save sends the floor back after a new name. Without
+    # the robot's per-room settings (no live map since the add-on started) there is no floor to send back, so the
+    # page refuses the new name and sends nothing.
+    body = functions()["doRoomSave"]
+    guard = re.search(r'if \(renamed && !\("material" in set\)\) \{(.*?)\n  \}', body, re.S)
+    assert guard and "return;" in guard.group(1) and "post(" not in guard.group(1)
+    assert body.index(guard.group(0)) < body.index("for (const [what, send] of steps)")
+    # the card says so before Save is pressed
+    assert '!("material" in set)' in functions()["renderRoomCard"]
