@@ -116,7 +116,8 @@ details.key[open] summary, details#room-more[open] summary { color: var(--ink); 
   gap: .4rem .75rem; margin: .5rem 0; }
 .field select, .field input { width: 100%; }
 #room-clean { margin: .5rem 0 1rem; }
-#room-save-note { flex: 1 1 12rem; }
+#room-save-note { margin: .75rem 0 .25rem; max-width: 34rem; }
+#room-save-note:empty { display: none; }
 .room-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .room-list li { border-bottom: 1px solid var(--line); }
 .room-list button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 1rem;
