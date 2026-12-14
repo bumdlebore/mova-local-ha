@@ -192,8 +192,9 @@ def test_route_check_catches_a_poisoned_sample(tmp_path):
 
 def test_page_uses_the_class_r_routes_it_offers(tmp_path):
     used = {p for _, p in calls()}
-    for path in ("room/rename", "room/type", "room/hidden", "zones", "map/rename", "map/rotate", "map/select",
-                 "edits", "undo"):
+    # map/select is not used: the page had two doSelectMap functions, and only the second (POST /api/mapedit/select,
+    # live-tested in 0.3.4) ever ran. The fork's map page keeps that one (see test_page_uses_the_phase3_routes).
+    for path in ("room/rename", "room/type", "room/hidden", "zones", "map/rename", "map/rotate", "edits", "undo"):
         assert "/api/mapedit/" + path in used, path
     assert {"/api/mapvault", "/api/mapvault/backup", "/api/rooms", "/api/rooms/settings", "/api/rooms/order",
             "/api/rooms/floor", "/api/map", "/api/map/image", "/api/map/request"} <= used
@@ -670,3 +671,64 @@ def test_wall_list_and_move_body_in_node(tmp_path):
     # room 2 is hidden; the slanted wall cannot move; pos is where the wall is now, stored where it was drawn
     assert walls == [["1:0", 1, True, 50, 0], ["1:1", 2, False, 100, 100]]
     assert body == {"map_id": 7, "room": 1, "wall": [0, 0, 0, 100], "position": 150} and none == 0
+
+
+# ---------------------------------------------------------------- fork: tap a room on the map, tabs
+
+def test_room_at_uses_the_outline_then_the_smallest_box_in_node(tmp_path):
+    # Room 1 is an L and room 2 a rectangle in its notch, outlined as the r2491a's floor plan sends them.
+    out = run_js(tmp_path, """(() => {
+      const seg = pts => pts.map((p, i) => ({x0: p[0], y0: p[1], x1: pts[(i + 1) % pts.length][0],
+                                            y1: pts[(i + 1) % pts.length][1]}));
+      const m = {rooms: [{id: 1, x0: 0, y0: 0, x1: 4000, y1: 4000}, {id: 2, x0: 2000, y0: 2000, x1: 4000, y1: 4000},
+                         {id: 3, x0: 5000, y0: 0, x1: 9000, y1: 1000}, {id: 4, x0: 6000, y0: 0, x1: 7000, y1: 1000}],
+                 floor_plan: {rooms: [
+                   {id: 1, walls: seg([[0, 0], [4000, 0], [4000, 2000], [2000, 2000], [2000, 4000], [0, 4000]])},
+                   {id: 2, walls: [...seg([[2000, 2000], [4000, 2000], [4000, 4000], [2000, 4000]]),
+                                   {x0: 4000, y0: 4000, x1: 4000, y1: 4000}]},
+                   {id: 99, walls: seg([[9500, 0], [9900, 0], [9900, 400], [9500, 400]])}]}};
+      return [roomAt(m, 1000, 3000), roomAt(m, 3000, 3000), roomAt(m, 3000, 1000), roomAt(m, 6500, 500),
+              roomAt(m, 5500, 500), roomAt(m, 9700, 200), roomAt(m, -10, -10)];
+    })()""")
+    # the L's leg, the notch room (a zero-length wall is ignored), the L's top, then by box: the smaller of two,
+    # the bigger alone; an outline whose room is not on the map (99) and empty floor pick nothing
+    assert out == [1, 2, 1, 4, 3, None, None]
+
+
+def test_the_map_scrolls_unless_a_drawing_tool_is_on():
+    # a swipe that starts on the map scrolls the page while "Pick a room" is chosen (review 2026-12-11, UI 2)
+    overlay = re.search(r"^#overlay \{[^}]*\}", CSS, re.M).group(0)
+    assert "touch-action: manipulation" in overlay
+    assert re.search(r"#stage\.drawing #overlay \{[^}]*touch-action: none", CSS)
+    assert 'classList.toggle("drawing", !!mode)' in functions()["onMode"]
+    assert '<option value="">Pick a room</option>' in HTML
+
+
+def test_a_tap_only_picks_a_room_and_never_calls_the_robot():
+    funcs = functions()
+    assert table("POINTER")[-1] == "onTap"
+    for name in ("onTap", "pickRoom", "showTab", "doPickRoom", "closeRoom", "onTabKey"):
+        assert "post" not in reachable([name], funcs), name
+    assert 'if ($("draw-mode").value' in funcs["onTap"]  # a drawing tool keeps the tap
+
+
+def test_one_save_sends_the_name_first_and_the_floor_again_after_a_new_name():
+    body = functions()["doRoomSave"]
+    rename, kind, floor, clean = (body.index(s) for s in ('"api/mapedit/room/rename"', '"api/mapedit/room/type"',
+                                                           '"api/rooms/floor"', '"api/rooms/settings"'))
+    assert rename < floor and kind < floor < clean
+    assert re.search(r"material !== null && \(renamed \|\|", body)
+    # a map edit refused while the last one is not back is asked again; nothing else is retried
+    assert body.count("patiently(") == 2 and "WAIT_TEXT" in functions()["patiently"]
+
+
+def test_tabs_are_tabs_and_one_map_picker_remains():
+    tabs = re.findall(r'<button type="button" role="tab" id="tab-(\w+)" aria-controls="panel-(\w+)"', HTML)
+    assert tabs and all(a == b for a, b in tabs)
+    assert [a for a, _ in tabs] == re.findall(r'"(\w+)"', re.search(r"^const TABS = \[(.*?)\];", JS, re.M).group(1))
+    for name, _ in tabs:
+        assert f'id="panel-{name}" role="tabpanel" aria-labelledby="tab-{name}"' in HTML
+    assert HTML.count('aria-selected="true"') == 1
+    ids = re.findall(r'\bid="([^"]+)"', HTML)
+    assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)  # map-select was used twice
+    assert len(re.findall(r"^async function doSelectMap\(", JS, re.M)) == 1 and 'id="map-pick"' not in HTML

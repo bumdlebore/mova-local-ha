@@ -216,7 +216,7 @@ const CUSTOM_CLEAN = 25;  // the app's own shortcut: never renamed, edited or de
 const S = {map: null, edits: null, editsWhy: "", vault: null, vaultWhy: "", rooms: null, roomsWhy: "",
            lists: null, changed: new Set(), carpetAdd: [], carpetRemove: new Set(), furn: null, furnRead: null, cruisePoints: [],
            shortcuts: null, shortcutsWhy: "", scTasks: {}, cruise: null, cruiseWhy: "", dnd: null, dndWhy: "",
-           mf: null, drag: null, splitLine: null, busy: false};
+           mf: null, drag: null, splitLine: null, busy: false, room: null};
 
 function $(id) { return document.getElementById(id); }
 
@@ -308,6 +308,29 @@ function restoreValues(root, kept) {
 function rooms() { return S.map && S.map.map ? S.map.rooms : []; }
 
 function room(id) { return rooms().find(r => r.id === id) || null; }
+
+// Is (x, y) inside the closed outline made of these segments? Ray casting needs the edges, not their order.
+function insideWalls(walls, x, y) {
+  let inside = false;
+  for (const w of walls) {
+    if ((w.y0 > y) !== (w.y1 > y) && x < w.x0 + (y - w.y0) * (w.x1 - w.x0) / (w.y1 - w.y0)) inside = !inside;
+  }
+  return inside;
+}
+
+// The id of the room at a point in millimetres, or null: the robot's room outline first, then the smallest room box.
+function roomAt(m, x, y) {
+  for (const r of m.floor_plan ? m.floor_plan.rooms : []) {
+    if (insideWalls(r.walls, x, y) && m.rooms.some(e => e.id === r.id)) return r.id;
+  }
+  let best = null, area = Infinity;
+  for (const r of m.rooms) {
+    if (r.x0 === null || r.x0 === undefined || x < r.x0 || x > r.x1 || y < r.y0 || y > r.y1) continue;
+    const a = (r.x1 - r.x0) * (r.y1 - r.y0);
+    if (a < area) [best, area] = [r.id, a];
+  }
+  return best;
+}
 
 function selectedName() {
   const m = S.map && S.map.maps ? S.map.maps.find(e => e.selected) : null;
@@ -489,9 +512,16 @@ function renderOverlay() {
   svg.setAttribute("viewBox", "0 0 " + w + " " + h);
   const fs = Math.max(w, h) / 40;  // about 19 px when the map is 48rem wide
   svg.setAttribute("font-size", fs);
+  const picked = room(S.room), outline = picked && m.floor_plan ? m.floor_plan.rooms.find(r => r.id === picked.id) : null;
+  if (outline) {
+    for (const w of outline.walls) shape(svg, m, "split", [w.x0, w.y0, w.x1, w.y1], 0, "room-picked", picked.name, null);
+  } else if (picked && picked.x0 !== null && picked.x0 !== undefined) {
+    shape(svg, m, "rect", [picked.x0, picked.y0, picked.x1, picked.y1], 0, "room-picked", picked.name, null);
+  }
   for (const r of m.rooms) {
     if (r.x === null) continue;
-    label(svg, m, r.x, r.y, r.hidden ? r.name + " (hidden)" : r.name, "room-label" + (r.hidden ? " hidden-room" : ""));
+    label(svg, m, r.x, r.y, r.hidden ? r.name + " (hidden)" : r.name,
+      "room-label" + (r.hidden ? " hidden-room" : "") + (picked && r.id === picked.id ? " picked" : ""));
   }
   for (const kind of Object.keys(KINDS)) {
     ((S.lists && S.lists[kind]) || []).forEach((item, i) => {
@@ -782,74 +812,129 @@ function renderDnd() {
   });
 }
 
+function liveSet(id) {
+  const live = S.rooms && S.rooms.rooms ? S.rooms.rooms : [];
+  return live.find(x => x.id === id) || {};
+}
+
+function floorText(set) {
+  if (set.material === 1) return "Wood";
+  if (set.material === 2) return "Tile";
+  return set.material === 0 ? "No floor set" : "";
+}
+
 function renderRooms() {
-  const body = $("rooms-body"), info = S.rooms;
-  body.replaceChildren();
+  const info = S.rooms, list = $("room-list");
   const notes = [];
   if (!info) notes.push("Per-room settings are not available: " + S.roomsWhy);
   else if (!info.map) notes.push("Per-room settings need the live map: none yet.");
-  else if (info.customized_cleaning === false) notes.push("Customised cleaning is off: cleaning settings cannot be saved.");
   if (info && info.pending && info.pending.length) notes.push("Waiting for the robot to confirm: " + info.pending.join(", ") + ".");
-  $("rooms-note").textContent = notes.join(" ");
-  const types = S.map && S.map.room_types ? Object.entries(S.map.room_types) : [];
-  const live = info && info.rooms ? info.rooms : [];
+  $("rooms-note").textContent = notes.join(" ") || (rooms().length ? "Tap a room on the map, or pick one here." : "");
+  list.replaceChildren();
+  if (S.room !== null && !room(S.room)) S.room = null;  // the room went away (merge, other map)
   for (const r of rooms()) {
-    const set = live.find(x => x.id === r.id) || {}, tr = el("tr"), name = r.name;
-    tr.append(el("th", null, name + " (" + r.id + ")"));
-    tr.lastChild.scope = "row";
-    let td = el("td"), row = el("div", "row");
-    const input = el("input");
-    input.id = "rn-" + r.id;
-    input.type = "text";
-    input.maxLength = 40;
-    input.setAttribute("aria-label", "New name for " + name);
-    row.append(input, button("Rename", "rename-room", {room: r.id}, "Rename " + name));
-    td.append(row);
-    tr.append(td);
-    td = el("td");
-    row = el("div", "row");
-    row.append(select("rt-" + r.id, "Room type of " + name, [["", "?"], ...types], r.type || ""),
-      button("Set type", "room-type", {room: r.id}, "Set the type of " + name));
-    td.append(row);
-    tr.append(td);
-    td = el("td");
-    td.append(el("span", null, r.hidden ? "Hidden " : "Shown "),
-      button(r.hidden ? "Show" : "Hide", "room-hidden", {room: r.id, hidden: !r.hidden}, (r.hidden ? "Show " : "Hide ") + name));
-    tr.append(td);
-    td = el("td");
-    if (!r.hidden && info && info.map) {
-      td.append(el("span", null, set.order ? "#" + set.order + " " : "not set "),
-        button("Up", "room-order", {room: r.id, step: -1}, "Clean " + name + " earlier"),
-        button("Down", "room-order", {room: r.id, step: 1}, "Clean " + name + " later"));
-    }
-    tr.append(td);
-    td = el("td");
-    if (info && info.map) {
-      row = el("div", "row");
-      row.append(select("su-" + r.id, "Suction for " + name, [["", "?"], ...SUCTION.map((t, i) => [i, t])], set.suction),
-        select("wa-" + r.id, "Water for " + name, [["", "?"], ...Object.entries(WATER)], set.water_level),
-        select("ti-" + r.id, "Passes for " + name, [["", "?"], [1, "1 pass"], [2, "2 passes"], [3, "3 passes"]], set.times),
-        button("Save", "room-settings", {room: r.id}, "Save cleaning settings of " + name));
-      const more = el("div", "row");
-      more.append(select("mo-" + r.id, "Mode for " + name, [["", "mode ?"], ...MODES], set.mode),
-        select("ro-" + r.id, "Route for " + name, [["", "route ?"], ...NUMBERS(16, "route")], set.route),
-        select("mw-" + r.id, "Mop water for " + name, [["", "mop water ?"], ...NUMBERS(16, "mop water")], set.mop_water),
-        select("me-" + r.id, "Mop effect for " + name, [["", "mop effect ?"], ...NUMBERS(4, "mop effect")], set.mop_effect),
-        select("mt-" + r.id, "Mop temperature for " + name, [["", "mop temp ?"], [0, "Normal"], [1, "Warm"]], set.mop_temp));
-      td.append(row, more);
-    }
-    tr.append(td);
-    td = el("td");
-    if (info && info.map) {
-      row = el("div", "row");
-      row.append(select("fm-" + r.id, "Floor of " + name, [["", "?"], ...Object.entries(MATERIAL)], set.material),
-        select("fd-" + r.id, "Wood direction of " + name, [[0, "Horizontal"], [90, "Vertical"]], set.direction),
-        button("Save", "room-floor", {room: r.id}, "Save floor of " + name));
-      td.append(row);
-    }
-    tr.append(td);
-    body.append(tr);
+    const b = button("", "room-pick", {room: r.id}), set = liveSet(r.id);
+    b.append(el("span", null, r.name + (r.hidden ? " (hidden)" : "")),
+      el("span", "note", r.id === S.room ? "Editing" : floorText(set)));
+    if (r.id === S.room) b.setAttribute("aria-current", "true");
+    const li = el("li");
+    li.append(b);
+    list.append(li);
   }
+  renderRoomCard();
+}
+
+function renderRoomCard() {
+  const r = room(S.room), card = $("room-card");
+  card.hidden = !r;
+  if (!r) return;
+  const info = S.rooms, set = liveSet(r.id), types = S.map && S.map.room_types ? Object.entries(S.map.room_types) : [];
+  $("room-card-h").textContent = r.name;
+  const typed = types.some(([v]) => Number(v) === r.type);
+  fill("room-name-pick", [...types, ["custom", "Your own name..."]]);
+  $("room-name-pick").value = typed ? String(r.type) : "custom";
+  $("room-name").value = typed ? "" : r.name;
+  $("room-floor").value = set.material === null || set.material === undefined ? "" : String(set.material);
+  $("room-dir").value = String(set.direction === 90 ? 90 : 0);
+  const custom = !!(info && info.map && info.customized_cleaning !== false);
+  $("room-clean").disabled = $("room-clean").hidden = !custom;  // off on the robot: say so, no greyed-out boxes
+  $("room-clean-note").textContent = !info || !info.map ? "Needs the live map: none yet." : custom ? "" :
+    "Per-room cleaning settings need Customised cleaning, which is off on the robot.";
+  const choices = {"room-su": [["", "?"], ...SUCTION.map((t, i) => [i, t])], "room-wa": [["", "?"], ...Object.entries(WATER)],
+                   "room-ti": [["", "?"], [1, "1 pass"], [2, "2 passes"], [3, "3 passes"]], "room-mo": [["", "?"], ...MODES],
+                   "room-ro": [["", "?"], ...NUMBERS(16, "route")], "room-mw": [["", "?"], ...NUMBERS(16, "mop water")],
+                   "room-me": [["", "?"], ...NUMBERS(4, "mop effect")], "room-mt": [["", "?"], [0, "Normal"], [1, "Warm"]]};
+  for (const [id, options] of Object.entries(choices)) {
+    fill(id, options);
+    const v = set[CLEAN_KEYS[id][1]];
+    $(id).value = v === null || v === undefined ? "" : String(v);
+  }
+  $("room-shown").textContent = r.hidden ? "Hidden on the map." : "Shown on the map.";
+  $("room-hide").textContent = r.hidden ? "Show this room" : "Hide this room";
+  const order = info && Array.isArray(info.order) ? info.order : [];
+  const n = order.indexOf(r.id);
+  $("room-order").textContent = r.hidden ? "Hidden rooms are not in the cleaning order." :
+    n >= 0 ? "Cleaned " + (n + 1) + " of " + order.length + "." : "Not in the cleaning order yet.";
+  $("room-up").disabled = $("room-down").disabled = r.hidden || !(info && info.map);
+  $("room-save-note").textContent = "";
+  showNameAndFloor();
+}
+
+// The custom-name box only with "Your own name", the board direction only for wood.
+function showNameAndFloor() {
+  $("room-custom-row").hidden = $("room-name-pick").value !== "custom";
+  $("room-dir-row").hidden = $("room-floor").value !== "1";
+}
+
+function pickRoom(id, fromMap) {
+  S.room = id;
+  if (fromMap) showTab("rooms");
+  renderRooms();
+  renderOverlay();
+  if (fromMap && S.room !== null) $("room-card").scrollIntoView({block: "nearest"});
+}
+
+function doPickRoom(b) {
+  pickRoom(Number(b.dataset.room), false);
+  $("room-card").scrollIntoView({block: "nearest"});
+}
+
+function closeRoom() {
+  pickRoom(null, false);
+}
+
+// A tap on the map with "Pick a room" chosen: no robot call.
+function onTap(e) {
+  if ($("draw-mode").value || !S.map || !S.map.map) return;
+  const q = toMm(S.map, svgPoint(e)), id = roomAt(S.map, q.x, q.y);
+  if (id !== null) pickRoom(id, true);
+}
+
+// ---- tabs (no robot call)
+
+const TABS = ["rooms", "zones", "floor", "schedules", "map"];
+const MODE_TAB = {carpet_rect: "floor", carpet_ellipse: "floor", furniture: "floor", cruise: "schedules", split: "map"};
+
+function showTab(name) {
+  for (const t of TABS) {
+    const on = t === name, tab = $("tab-" + t);
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+    tab.tabIndex = on ? 0 : -1;
+    $("panel-" + t).hidden = !on;
+  }
+  if (name === "rooms" && $("draw-mode").value) {  // the Rooms tab picks rooms: put the drawing tool down
+    $("draw-mode").value = "";
+    onMode();
+  }
+}
+
+function onTabKey(e) {
+  const i = TABS.indexOf(e.target.id.replace("tab-", "")), step = {ArrowRight: 1, ArrowLeft: -1}[e.key];
+  if (i < 0 || !step) return;
+  const next = TABS[(i + step + TABS.length) % TABS.length];
+  showTab(next);
+  $("tab-" + next).focus();
+  e.preventDefault();
 }
 
 function renderMaps() {
@@ -1045,8 +1130,12 @@ function onCancel() {
 }
 
 function onMode() {
+  const mode = $("draw-mode").value;
   S.drag = null;
-  say($("draw-mode").value ? "Drag on the map to draw." : "");
+  $("stage").classList.toggle("drawing", !!mode);
+  if (mode) showTab(MODE_TAB[mode] || "zones");
+  say(mode ? (mode === "furniture" || mode === "cruise" ? "Tap the map to place it." : "Drag on the map to draw.") :
+    "Tap a room on the map to change it.");
 }
 
 function addShape(mode, item) {
@@ -1242,45 +1331,101 @@ async function doSendFurniture() {
   await after(res, "Furniture sent. The map shows it once the robot uploads it again (Reload).");
 }
 
-// ---- floors of several rooms
+// ---- the picked room
 
-async function doFloorsAll() {
-  const live = S.rooms && S.rooms.rooms ? S.rooms.rooms : [], items = [];
-  for (const r of rooms()) {
-    if (!$("fm-" + r.id)) continue;
-    const set = live.find(x => x.id === r.id) || {}, material = int("fm-" + r.id), direction = int("fd-" + r.id);
-    if (material === null) continue;
-    if (material === set.material && (material !== 1 || direction === set.direction)) continue;
-    items.push(material === 1 ? {room: r.id, material, direction} : {room: r.id, material});
+// card select id -> [body key of rooms/settings, field of the robot's per-room settings]
+const CLEAN_KEYS = {"room-su": ["suction", "suction"], "room-wa": ["water", "water_level"], "room-ti": ["times", "times"],
+                    "room-mo": ["mode", "mode"], "room-ro": ["route", "route"], "room-mw": ["mop_water", "mop_water"],
+                    "room-me": ["mop_effect", "mop_effect"], "room-mt": ["mop_temp", "mop_temp"]};
+const WAIT_TEXT = /^waiting for the robot to upload/;  // mapedit's refusal while the last map edit is not back yet
+
+function pause(ms) { return new Promise(done => setTimeout(done, ms)); }
+
+// A map edit sent right after another is refused until the robot uploads the edited map (mapedit STALE_AFTER):
+// nothing was sent, so ask again every 4 s for up to 40 s.
+async function patiently(send) {
+  let res = await send();
+  for (let i = 0; i < 10 && res.status === 409 && res.data && WAIT_TEXT.test(res.data.error || ""); i++) {
+    say("Waiting for the robot to save the last change...");
+    await pause(4000);
+    res = await send();
   }
-  if (!items.length) {
-    say("No floor was changed.");
+  return res;
+}
+
+async function doRoomSave() {
+  const r = room(S.room);
+  if (!r || !S.map || !S.map.map) {
+    say("Pick a room first.");
     return;
   }
-  const res = await post("api/rooms/floor", {rooms: items});
-  await after(res, "Floors sent (" + items.length + " rooms).");
+  const set = liveSet(r.id), mapId = S.map.map_id, steps = [];
+  const pick = $("room-name-pick").value, name = $("room-name").value;
+  let renamed = false;
+  if (pick === "custom" && name !== "" && name !== r.name) {
+    renamed = true;
+    steps.push(["name", () => patiently(() => post("api/mapedit/room/rename", {map_id: mapId, room: r.id, name}))]);
+  } else if (pick !== "custom" && pick !== "" && Number(pick) !== r.type) {
+    renamed = true;
+    steps.push(["name", () => patiently(() => post("api/mapedit/room/type", {map_id: mapId, room: r.id, type: Number(pick)}))]);
+  }
+  // The robot drops a room's floor when its type changes (rooms.py), so a new name sends the floor again.
+  const material = int("room-floor"), direction = int("room-dir");
+  if (material !== null && (renamed || material !== set.material || (material === 1 && direction !== set.direction))) {
+    const body = {room: r.id, material};
+    if (material === 1) body.direction = direction;
+    steps.push(["floor", () => post("api/rooms/floor", body)]);
+  }
+  if (!$("room-clean").disabled) {
+    const body = {room: r.id};
+    let changed = false;
+    for (const [id, [key, field]] of Object.entries(CLEAN_KEYS)) {
+      const v = int(id);
+      if (v === null) continue;
+      body[key] = v;
+      if (v !== set[field]) changed = true;
+    }
+    if (changed) steps.push(["cleaning", () => post("api/rooms/settings", body)]);
+  }
+  if (!steps.length) {
+    say("Nothing changed for " + r.name + ".");
+    return;
+  }
+  const done = [];
+  for (const [what, send] of steps) {
+    say("Saving the " + what + "...");
+    const res = await send();
+    if (!ok(res)) {
+      const msg = "Not saved (" + (res.status || "no answer") + "): " + why(res);
+      say((done.length ? "Saved the " + done.join(" and ") + ". The " + what + " was not: " : "") + msg);
+      $("room-save-note").textContent = msg;
+      await refresh(false);
+      return;
+    }
+    done.push(what);
+  }
+  const text = "Saved the " + done.join(" and ") + " for " + r.name + "." +
+    (renamed ? " The new name shows once the robot uploads the map, usually within a minute." : "");
+  say(text);
+  await refresh(false);
+  $("room-save-note").textContent = text;
+  if (renamed) setTimeout(() => { if (!S.busy) refresh(false); }, 15000);  // a read only: pick up the new name
 }
 
-async function doRenameRoom(b) {
-  const id = Number(b.dataset.room);
-  const res = await post("api/mapedit/room/rename", {map_id: S.map.map_id, room: id, name: $("rn-" + id).value});
-  await after(res, "Room renamed. The map shows it once the robot uploads it again (Reload).");
+async function doRoomHide() {
+  const r = room(S.room);
+  if (!r) return;
+  const res = await patiently(() => post("api/mapedit/room/hidden", {map_id: S.map.map_id, room: r.id, hidden: !r.hidden}));
+  await after(res, r.hidden ? "Room shown." : "Room hidden.");
 }
 
-async function doRoomType(b) {
-  const id = Number(b.dataset.room);
-  const res = await post("api/mapedit/room/type", {map_id: S.map.map_id, room: id, type: int("rt-" + id)});
-  await after(res, "Room type sent.");
-}
+async function doRoomEarlier() { await doRoomOrder(-1); }
 
-async function doRoomHidden(b) {
-  const res = await post("api/mapedit/room/hidden", {map_id: S.map.map_id, room: Number(b.dataset.room),
-                                                     hidden: b.dataset.hidden === "true"});
-  await after(res, "Room visibility sent.");
-}
+async function doRoomLater() { await doRoomOrder(1); }
 
-async function doRoomOrder(b) {
-  const id = Number(b.dataset.room), step = Number(b.dataset.step);
+async function doRoomOrder(step) {
+  const id = S.room;
+  if (id === null || !S.rooms) return;
   const order = (S.rooms.order || []).slice();
   if (!order.includes(id)) order.push(id);
   const i = order.indexOf(id), j = i + step;
@@ -1291,30 +1436,6 @@ async function doRoomOrder(b) {
   [order[i], order[j]] = [order[j], order[i]];
   const res = await post("api/rooms/order", {order});
   await after(res, "Cleaning order sent.");
-}
-
-async function doRoomSettings(b) {
-  const id = Number(b.dataset.room), body = {room: id};
-  for (const [key, prefix] of [["suction", "su-"], ["water", "wa-"], ["times", "ti-"], ["mode", "mo-"], ["route", "ro-"],
-                               ["mop_water", "mw-"], ["mop_effect", "me-"], ["mop_temp", "mt-"]]) {
-    const v = int(prefix + id);
-    if (v !== null) body[key] = v;
-  }
-  const res = await post("api/rooms/settings", body);
-  await after(res, "Cleaning settings sent.");
-}
-
-async function doRoomFloor(b) {
-  const id = Number(b.dataset.room), material = int("fm-" + id);
-  const body = {room: id, material};
-  if (material === 1) body.direction = int("fd-" + id);
-  const res = await post("api/rooms/floor", body);
-  await after(res, "Floor sent.");
-}
-
-async function doSelectMap() {
-  const res = await post("api/mapedit/map/select", {map_id: int("map-select")});
-  await after(res, "Map selected.");
 }
 
 async function doRenameMap() {
@@ -1477,21 +1598,8 @@ function showMultiFloor() {
     (s.maps === null ? "." : ", " + s.maps + " saved map" + (s.maps === 1 ? "." : "s."));
 }
 
-function showSavedMaps() {
-  const pick = $("map-pick");
-  if (!pick) return;
-  pick.textContent = "";
-  for (const m of (S.map && S.map.maps) || []) {
-    const o = document.createElement("option");
-    o.value = String(m.map_id);
-    o.textContent = m.name + (m.selected ? " (selected)" : "");
-    pick.appendChild(o);
-  }
-}
-
 async function doSelectMap() {
-  if (!$("map-pick").options.length) showSavedMaps();
-  const id = parseInt($("map-pick").value, 10);
+  const id = parseInt($("map-select").value, 10);
   if (!Number.isInteger(id)) {
     say("No saved map to select.");
     return;
@@ -1503,7 +1611,6 @@ async function doMultiFloorRead() {
   const res = await get("api/mapedit/multi_floor");
   S.mf = ok(res) && res.data ? res.data : null;
   showMultiFloor();
-  showSavedMaps();
   say(S.mf ? "Multi-floor state read." : "Not read: " + why(res));
 }
 
@@ -1593,17 +1700,17 @@ const CLICKS = {
   "thresholds-send": doSendThresholds, "curtains-send": doSendCurtains, "low-send": doSendLowLying,
   "carpets-send": doSendCarpets, "furn-send": doSendFurniture, "furn-discard": doFurnDiscard,
   "wall-minus": () => doWallStep(-100), "wall-plus": () => doWallStep(100), "wall-send": doSendWall, "wall-reset": doResetWalls,
-  "floors-send": doFloorsAll, "sc-reload": doTasksReload, "sc-create": doShortcutCreate, "sc-delete": doShortcutDelete,
+  "room-save": doRoomSave, "room-hide": doRoomHide, "room-up": doRoomEarlier, "room-down": doRoomLater,
+  "room-close": closeRoom, "sc-reload": doTasksReload, "sc-create": doShortcutCreate, "sc-delete": doShortcutDelete,
   "cruise-reload": doTasksReload, "cruise-create": doCruiseCreate, "cruise-clear": doCruiseClear,
-  "dnd-reload": doTasksReload, "dnd-add": doDndAdd, "mf-read": doMultiFloorRead, "map-select": doSelectMap, "mf-on": doMultiFloorOn,
+  "dnd-reload": doTasksReload, "dnd-add": doDndAdd, "mf-read": doMultiFloorRead, "mf-on": doMultiFloorOn,
   "mf-off": doMultiFloorOff,
   "undo": doUndo, "backup": doBackup, "map-select-btn": doSelectMap, "map-rename-btn": doRenameMap,
   "map-rotate-btn": doRotateMap, "x-merge": doMerge, "x-split": doSplit, "x-delete": doDelete, "x-temp": doTemp,
   "x-restore": doRestore, "x-mapping": doMapping,
 };
 const ROW_ACTIONS = {
-  "rename-room": doRenameRoom, "room-type": doRoomType, "room-hidden": doRoomHidden, "room-order": doRoomOrder,
-  "room-settings": doRoomSettings, "room-floor": doRoomFloor, "remove-zone": doRemoveZone,
+  "room-pick": doPickRoom, "remove-zone": doRemoveZone,
   "carpet-remove": doCarpetRemove, "carpet-drop": doCarpetDrop, "carpet-cleanset": doCarpetCleanset,
   "furn-nudge": doFurnNudge, "furn-rotate": doFurnRotate, "furn-remove": doFurnRemove,
   "sc-tasks": doShortcutTasks, "sc-run": doShortcutRun, "sc-rename": doShortcutRename, "sc-pin": doShortcutPin, "sc-edit": doShortcutEdit,
@@ -1613,9 +1720,10 @@ const ROW_ACTIONS = {
 const INPUTS = {
   "draw-mode": onMode, "x-merge-a": renderHints, "x-split-room": renderHints, "x-temp-action": renderHints,
   "sc-delete-id": renderShortcutHint, "wall-pick": onWallPick, "wall-pos": renderOverlay,
+  "room-name-pick": showNameAndFloor, "room-floor": showNameAndFloor,
 };
 const POINTER = {
-  "pointerdown": onDown, "pointermove": onMove, "pointerup": onUp, "pointercancel": onCancel,
+  "pointerdown": onDown, "pointermove": onMove, "pointerup": onUp, "pointercancel": onCancel, "click": onTap,
 };
 
 // One action at a time: a second click while one runs is ignored.
@@ -1639,6 +1747,8 @@ function wire() {
   });
   for (const [id, fn] of Object.entries(INPUTS)) $(id).addEventListener("change", fn);
   for (const [ev, fn] of Object.entries(POINTER)) $("overlay").addEventListener(ev, fn);
+  for (const t of TABS) $("tab-" + t).addEventListener("click", () => showTab(t));
+  $("tabs").addEventListener("keydown", onTabKey);
 }
 
 async function load() {
