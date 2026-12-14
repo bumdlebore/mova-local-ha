@@ -744,3 +744,59 @@ def test_a_new_name_waits_until_the_rooms_floor_is_known():
     assert body.index(guard.group(0)) < body.index("for (const [what, send] of steps)")
     # the card says so before Save is pressed
     assert '!("material" in set)' in functions()["renderRoomCard"]
+
+
+def rug_file(tmp_path, tail, px=b"\x41\x02\x03"):
+    """A saved map like frame()'s (layout A, 3 x 1 cells from -100, -100, grid 50); 0x41 = room 1 with the carpet bit."""
+    f = tmp_path / "9"
+    fr = Frame(7, 5, ord("I"), 10, 20, 90, 40, 60, 180, 50, 3, 1, -100, -100, px, json.dumps(tail).encode())
+    f.write_text(json.dumps({"curr_id": 7, "mapstr": [{"map": frames.encode(fr), "name": "Ground", "angle": 90}]}))
+    return f
+
+
+def test_api_map_sends_the_rugs_the_robot_found(tmp_path):
+    # found: the saved map's carpet_polygon (with its points) or carpet_info (a box); cells: its carpet-bit pixels
+    poly = {**TAIL, "carpet_polygon": {"5": [[0, 0, 300, 0, 300, 200, 0, 200], 1, 0]}}
+    body = get_map(page.MapPage(lambda: rug_file(tmp_path, poly), lambda: None))[1]
+    assert body["rugs"] == {"found": [{"id": 5, "box": [0, 0, 300, 200],
+                                       "points": [[0, 0], [300, 0], [300, 200], [0, 200]]}],
+                            "cells": [[-100, -100, -50, -50]]}
+    info = {**TAIL, "carpet_info": {"2": [30, 40, 10, 20]}}
+    body = get_map(page.MapPage(lambda: rug_file(tmp_path, info, b"\x01\x02\x03"), lambda: None))[1]
+    assert body["rugs"] == {"found": [{"id": 2, "box": [10, 20, 30, 40], "points": None}], "cells": []}
+    json.dumps(body)
+
+
+def test_rugs_fall_back_to_the_live_frame_of_the_same_map(tmp_path):
+    f = rug_file(tmp_path, TAIL, b"\x01\x02\x03")
+    assert get_map(page.MapPage(lambda: f, lambda: None))[1]["rugs"] == {"found": None, "cells": []}
+    live = frame(2, {"curid": "7", "carpet_info": {"1": [0, 0, 100, 100]}})  # header id: a session counter
+    assert get_map(page.MapPage(lambda: f, lambda: live))[1]["rugs"]["found"] == [
+        {"id": 1, "box": [0, 0, 100, 100], "points": None}]
+    other = frame(2, {"curid": 8, "carpet_info": {"1": [0, 0, 100, 100]}})
+    assert get_map(page.MapPage(lambda: f, lambda: other))[1]["rugs"]["found"] is None
+
+
+def test_rugs_are_drawn_and_counted_in_node(tmp_path):
+    out = run_js(tmp_path, """(() => {
+      const found = [{id: 5, box: [0, 0, 300, 200], points: [[0, 0], [300, 0], [300, 200], [0, 200]]},
+                     {id: 2, box: [10, 20, 30, 40], points: null}, {id: 9, box: null, points: null}];
+      const m = {rugs: {found, cells: [[-100, -100, -50, -50], "bad"]}};
+      return [rugShapes(m), rugShapes({}), rugText(m), rugText({rugs: {found: [], cells: []}}),
+              rugText({rugs: {found: null, cells: [[0, 0, 50, 50]]}})];
+    })()""")
+    shapes, none, text, empty, cells_only = out
+    assert shapes == {"cells": [[-100, -100, -50, -50]], "found": [
+        {"title": "Rug 5", "box": [0, 0, 300, 200], "points": [[0, 0], [300, 0], [300, 200], [0, 200]]},
+        {"title": "Rug 2", "box": [10, 20, 30, 40], "points": None}]}
+    assert none == {"cells": [], "found": []}
+    assert text.startswith("The robot found 2 rugs.")
+    assert empty.startswith("The robot hasn't found any rugs on this map yet.")
+    assert cells_only.startswith("The robot marked carpet on this map")
+
+
+def test_rugs_have_a_legend_line_and_a_line_style():
+    assert re.search(r"\.rug \{[^}]*stroke-width", CSS) and re.search(r"\.rug-cell \{", CSS)
+    assert "swatch rug" in HTML and "Rug the robot found" in HTML
+    assert 'id="rug-note"' in HTML
+    assert "rugShapes(m)" in functions()["renderOverlay"] and "rugText(" in functions()["renderCarpets"]

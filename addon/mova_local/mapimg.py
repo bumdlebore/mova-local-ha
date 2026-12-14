@@ -57,6 +57,46 @@ def _cell(p, layout):
 _TABLES = {lay: tuple(bytes(_cell(p, lay)[i] for p in range(256)) for i in (0, 1)) for lay in LAYOUTS}
 
 
+def _carpet(p, layout):
+    """1 when pixel byte `p` is a room cell with the carpet bit (A bit 6, C bit 7, as `_cell` names them); B names none."""
+    if layout == "A":
+        return int(bool(p & 0x40) and (p & 0x3F) != 0)
+    if layout == "C":
+        rid, wall = p & 0x1F, (p >> 5) & 3
+        return int(bool(p & 0x80) and rid != 0 and wall != 3 and not (rid == 31 and wall))
+    return 0
+
+
+_CARPET_TABLES = {lay: bytes(_carpet(p, lay) for p in range(256)) for lay in LAYOUTS}
+CARPET_RECTS_MAX = 4000
+
+
+def carpet_rects(frame, layout):
+    """The carpet a saved map's pixels mark (bumdlebore fork): [[x0, y0, x1, y1], ...] in mm, each row's run of carpet
+    cells joined with the same run in the rows below into one box; sorted by y0, then x0. [] for layout B or no
+    carpet; at most CARPET_RECTS_MAX boxes. The picture (`render`) still ignores the bit."""
+    w, h = frame.width, frame.height
+    if w * h == 0 or frame.grid_size <= 0 or len(frame.pixels) < w * h:
+        return []
+    flags = frame.pixels[:w * h].translate(_CARPET_TABLES[layout])
+    if 1 not in flags:
+        return []
+    left, top = origin(frame, tail_json(frame))
+    g, done, open_ = frame.grid_size, [], {}
+    for cy in range(h):
+        row, runs, cx = flags[cy * w:(cy + 1) * w], {}, flags[cy * w:(cy + 1) * w].find(1)
+        while cx != -1:
+            end = row.find(0, cx)
+            end = w if end == -1 else end
+            runs[(cx, end)] = open_.pop((cx, end), cy)
+            cx = row.find(1, end)
+        done.extend((y0, x0, x1, cy) for (x0, x1), y0 in open_.items())
+        open_ = runs
+    done.extend((y0, x0, x1, h) for (x0, x1), y0 in open_.items())
+    done.sort()
+    return [[left + x0 * g, top + y0 * g, left + x1 * g, top + y1 * g] for y0, x0, x1, y1 in done[:CARPET_RECTS_MAX]]
+
+
 def decode_cells(pixels, layout):
     """(room, image): bytes per cell, index width*y+x. room: 0 outside, 1..63 room (border included), 254 floor,
     255 wall. image: the same with a room's border as wall."""

@@ -392,3 +392,32 @@ def test_camera_vacuum_and_sensor_attributes():
     assert state == "Kitchen 2"
     assert attrs == {"room_id": A_ID, "room_name": "Kitchen 2", "room_icon": "mdi:home-outline"}
     assert mapimg.current_room_sensor(m, None, on_dock=False) == (None, None)
+
+
+# ---------- bumdlebore fork: rugs the robot marked in the map's pixels ----------
+
+def covered_cells(rects):
+    cells = []
+    for x0, y0, x1, y1 in rects:
+        cells += [(cx, cy) for cy in range((y0 - TOP) // GRID, (y1 - TOP) // GRID)
+                  for cx in range((x0 - LEFT) // GRID, (x1 - LEFT) // GRID)]
+    return cells
+
+
+@pytest.mark.parametrize("layout", ["A", "C"])
+def test_carpet_rects_cover_the_room_cells_with_the_carpet_bit(layout):
+    # pixels() sets the carpet bit on every cell with (x + y) % 3 == 0, outside and walls included: only room
+    # cells count, each once
+    cells = covered_cells(mapimg.carpet_rects(make_frame(layout), layout))
+    assert len(cells) == len(set(cells))
+    assert set(cells) == {(x, y) for y, row in enumerate(ROWS) for x, ch in enumerate(row)
+                          if ch in "aAbB" and (x + y) % 3 == 0}
+
+
+def test_carpet_rects_join_rows_into_boxes_and_layout_b_has_none():
+    rug = ["aaa.", "aaa.", ".a.."]
+    px = bytes(encode_cell(ch, "C", carpet=True) for row in rug for ch in row)
+    f = make_frame("C", rows=rug, width=4, height=3, px=px)
+    assert mapimg.carpet_rects(f, "C") == [[LEFT, TOP, LEFT + 3 * GRID, TOP + 2 * GRID],
+                                           [LEFT + GRID, TOP + 2 * GRID, LEFT + 2 * GRID, TOP + 3 * GRID]]
+    assert mapimg.carpet_rects(make_frame("B"), "B") == []  # B names no carpet bit

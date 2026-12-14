@@ -234,16 +234,29 @@ def _num(v):
     return type(v) in (int, float)
 
 
-def live_carpet_cleanset(frame, map_id):
-    """`carpetcleanset` of a live frame, when the frame belongs to saved map `map_id`; else None. A live frame names
+def _live_model(frame, map_id):
+    """decode() of a live frame's tail, when the frame belongs to saved map `map_id`; else None. A live frame names
     its saved map in tail `curid` (an int in task frames, a digit string in docked ones; observed 06/12); its
-    header id is a session counter. Tasshack copies the list from the live map [T map.py:1695-1699]."""
+    header id is a session counter."""
     try:
         tail = json.loads(frame.tail.decode("utf-8").strip(" \t\r\n\x00"))
         same = isinstance(tail, dict) and type(map_id) is int and int(str(tail.get("curid"))) == map_id
     except (AttributeError, ValueError, UnicodeDecodeError):
         return None
-    return decode(tail)["carpet_cleanset"] if same else None
+    return decode(tail) if same else None
+
+
+def live_carpet_cleanset(frame, map_id):
+    """`carpetcleanset` of a live frame of saved map `map_id`, else None. Tasshack copies the list from the live map
+    [T map.py:1695-1699]."""
+    model = _live_model(frame, map_id)
+    return model["carpet_cleanset"] if model else None
+
+
+def live_detected_carpets(frame, map_id):
+    """The detected carpets (`carpets.detected`) of a live frame of saved map `map_id`, else None (bumdlebore fork)."""
+    model = _live_model(frame, map_id)
+    return model["carpets"]["detected"] if model else None
 
 
 def _id(k):
