@@ -208,7 +208,7 @@ const MODES = [[0, "Vacuum"], [1, "Mop"], [2, "Vacuum and mop"]];
 const CLEAN_TYPES = [[0, "Vacuum"], [1, "Mop"], [2, "Vacuum and mop"], [3, "Mop after vacuum"]];
 const NUMBERS = (n, name) => Array.from({length: n}, (v, i) => [i, name + " " + i]);  // [unpinned] value names
 const CARPET_TYPES = {5: "long pile", 6: "short pile", 7: "other"};
-const CLEANSET_FROM = {0: "Detected carpet", 1: "Added carpet", 2: "Room carpet"};
+const CLEANSET_FROM = {0: "Rug", 1: "Added carpet", 2: "Room carpet"};  // "Rug 5" is the map's label for it
 const CLEANSET_TYPES = [[1, "Avoid"], [2, "Lift the mop"], [3, "Remove the mop"], [6, "Ignore"], [7, "Cross"]];
 const CLEANSET_BITS = [[1, "First"], [2, "Boost"], [4, "Fine"], [8, "Side brush"], [16, "Raise"]];  // [unpinned] names
 const TEMP_NAME = "temporary map", NEW_MAP = "new map";  // mapedit.TEMP_NAME, mapedit.NEW_MAP
@@ -501,6 +501,37 @@ function shape(svg, g, kind, item, n, cls, title_, text) {
   if (tag) label(svg, g, (item[0] + item[2]) / 2, (item[1] + item[3]) / 2, tag);
 }
 
+// Rugs the robot found: outlines from its carpet list (labelled "Rug <id>", as their cleaning lines are) and the
+// cells its map marks as carpet (shaded). Pure, so node can check it.
+function rugShapes(m) {
+  const r = (m && m.rugs) || {};
+  const box4 = b => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite);
+  return {
+    cells: (r.cells || []).filter(box4),
+    found: (r.found || []).filter(c => c && box4(c.box)).map(c => ({
+      title: "Rug " + c.id, box: c.box, points: Array.isArray(c.points) && c.points.length >= 3 ? c.points : null})),
+  };
+}
+
+function rugText(m) {
+  const s = rugShapes(m), n = s.found.length;
+  if (n) return "The robot found " + n + (n === 1 ? " rug." : " rugs.") + " Each is outlined on the map and labelled Rug.";
+  if (s.cells.length) return "The robot marked carpet on this map: the shaded areas. It sent no rug outlines.";
+  return "The robot hasn't found any rugs on this map yet. It finds them while it cleans, and they show here " +
+    "once it saves the map at the end of a cleaning.";
+}
+
+function polygon(svg, g, points, cls, title_) {
+  const node = svgEl("polygon", cls), title = svgEl("title");
+  node.setAttribute("points", points.map(p => {
+    const q = toPx(g, p[0], p[1]);
+    return q.x + "," + q.y;
+  }).join(" "));
+  title.textContent = title_;
+  node.append(title);
+  svg.append(node);
+}
+
 function renderOverlay() {
   const svg = $("overlay"), m = S.map;
   svg.replaceChildren();
@@ -512,6 +543,14 @@ function renderOverlay() {
   svg.setAttribute("viewBox", "0 0 " + w + " " + h);
   const fs = Math.max(w, h) / 40;  // about 19 px when the map is 48rem wide
   svg.setAttribute("font-size", fs);
+  const rugs = rugShapes(m);
+  for (const b of rugs.cells) shape(svg, m, "rect", b, 0, "rug-cell", "Carpet the robot marked", null);
+  for (const r of rugs.found) {
+    if (r.points) polygon(svg, m, r.points, "rug", r.title);
+    else shape(svg, m, "rect", r.box, 0, "rug", r.title, null);
+    // in the rug's lower part, so a rug in the middle of a room does not cover the room's name
+    label(svg, m, (r.box[0] + r.box[2]) / 2, r.box[1] + (r.box[3] - r.box[1]) / 5, r.title, "rug-label");
+  }
   const picked = room(S.room), outline = picked && m.floor_plan ? m.floor_plan.rooms.find(r => r.id === picked.id) : null;
   if (outline) {
     for (const w of outline.walls) shape(svg, m, "split", [w.x0, w.y0, w.x1, w.y1], 0, "room-picked", picked.name, null);
@@ -624,6 +663,7 @@ function renderZones() {
 
 function renderCarpets() {
   const list = $("carpet-list"), m = S.map;
+  $("rug-note").textContent = m && m.map ? rugText(m) : "";
   list.replaceChildren();
   if (!m || !m.map) {
     list.append(el("li", null, "No saved map yet."));

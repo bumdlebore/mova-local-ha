@@ -29,6 +29,9 @@ GET /api/map (peer "ha"), the selected saved map of upload /9, the map MapEdit e
          # None: the current value is unknown, so the kind cannot be edited.
      "carpets": [{"id", "shape", "type", "box", "raw"}] | None,   # vw.addcpt as mapdata reads it
      "carpet_cleanset": [[from, id, type, bits], ...] | None,     # the saved map's, else the live frame's (same map)
+     "rugs": {"found": [{"id", "box", "points": [[x, y], ...] | None}] | None,  # carpets.detected: the saved map's,
+                                                         # else the live frame's (same map); None: neither has the key
+              "cells": [[x0, y0, x1, y1], ...]},          # mapimg.carpet_rects of the saved map (fork)
      "furniture": [Furniture] | None,  # mapdata's model key as it is (slice F); None: the map has no
                                          # funiture_info, so the page hides its furniture section
      "floor_plan": {"rooms": [{"id", "walls": [Segment]}], "doors": [Segment]} | None}  # mapdata's model key
@@ -98,6 +101,19 @@ def _carpets(model):
                                         "box": [c["x0"], c["y0"], c["x1"], c["y1"]], "raw": c["raw"]} for c in added]
 
 
+def _found(detected):
+    """carpets.detected for the page: a carpet_polygon item keeps its points, a carpet_info item is its box."""
+    if detected is None:
+        return None
+    out = []
+    for c in detected:
+        raw = c.get("raw")
+        coords = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], list) else None
+        out.append({"id": c["id"], "box": [c["x0"], c["y0"], c["x1"], c["y1"]],
+                    "points": [[coords[i], coords[i + 1]] for i in range(0, len(coords) - 1, 2)] if coords else None})
+    return out
+
+
 class MapPage:
     name = "map_page"
     poll = ()
@@ -159,6 +175,8 @@ class MapPage:
                    charger=built.charger, robot=mapimg.vacuum_position(built, live, entities.on_dock(ctx.cache)),
                    live_frame_id=live.frame_id if live is not None else None, lists=lists(model),
                    carpets=_carpets(model), carpet_cleanset=self._cleanset(model, entry, live),
+                   rugs={"found": self._found(model, entry, live), "cells": mapimg.carpet_rects(entry["frame"],
+                                                                                              built.layout)},
                    floor_plan=model["floor_plan"])
         if "furniture" in model:  # slice F's key (absent before F is merged); None or absent hides the section
             out["furniture"] = model["furniture"]
@@ -171,6 +189,15 @@ class MapPage:
         if cs is None and live is not None:
             cs = mapdata.live_carpet_cleanset(live, entry["map_id"])
         return cs if isinstance(cs, list) else None
+
+    @staticmethod
+    def _found(model, entry, live):
+        """The saved map's detected carpets; the live frame's of the same map when the saved map has none."""
+        found = model["carpets"]["detected"]
+        if not found and live is not None:
+            seen = mapdata.live_detected_carpets(live, entry["map_id"])
+            found = seen if seen is not None and (found is None or seen) else found
+        return _found(found)
 
     async def _image(self, ctx, req, body):
         built = self._selected()[2]

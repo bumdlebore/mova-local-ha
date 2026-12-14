@@ -2,6 +2,14 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.3.16.5 (bumdlebore fork)
+
+The map page shows the rugs the robot found. Before, it drew only carpets added by hand: the add-on read the robot's detected carpets but never sent them to the page, and the map picture drops the carpet bit of each cell.
+
+- `GET /api/map` adds `rugs`: `found`, the detected carpets (`carpet_polygon` with its points, else `carpet_info` boxes) of the saved map, or of the newest live frame of the same map when the saved map has none; and `cells`, the saved map's carpet-bit cells (layouts A and C) joined into boxes (`mapimg.carpet_rects`). The picture itself is unchanged.
+- The map shades rug cells and outlines each rug found, labelled "Rug <id>", the same name its per-carpet cleaning line now uses. The Carpets section says how many rugs the robot found, and the key has a line for them.
+- Tests: `test_carpet_rects_*` (test_mapimg.py), `test_api_map_sends_the_rugs_the_robot_found`, `test_rugs_fall_back_to_the_live_frame_of_the_same_map`, `test_rugs_are_drawn_and_counted_in_node`, `test_rugs_have_a_legend_line_and_a_line_style`.
+
 ## 0.3.16.4 (bumdlebore fork)
 
 The map page refuses a new room name while it does not know that room's floor, and sends nothing. The robot clears a room's floor when its type changes, and Save sends the floor back after a new name, but there is no floor to send back until the robot's per-room settings arrive with a live map. After an add-on restart that can take until the robot's next run. The room card says so before Save is pressed, and the save note now sits above the Save button. Test: `test_a_new_name_waits_until_the_rooms_floor_is_known`.
