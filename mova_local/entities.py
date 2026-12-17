@@ -20,6 +20,12 @@ def raw(cache, key):
     return cache.get(key, (None,))[0]
 
 
+def absent(cache, key):
+    """True once a property read answered that the robot has no such property (robot._cache_items)."""
+    return (ABSENT, *key) in cache
+
+
+ABSENT = "absent"  # cache key (ABSENT, siid, piid): never a (siid, piid) of the robot
 INT_MIN, INT_MAX = -2 ** 63, 2 ** 64 - 1  # robot ints are 32/64-bit; anything wider is no value (audit 6)
 
 
@@ -399,10 +405,10 @@ def problem(c):
 FAN_SPEEDS = ("silent", "standard", "strong", "turbo")  # 4.4 = 0..3; the integration renames quiet to silent
 
 
-def vacuum(c, completed=None, current=None):
+def vacuum(c, completed=None, current=None, model=None):
     """(state JSON dict or None, attributes) of vacuum.<P>. completed, current: room ids from the map (slice 7)."""
     key, _ = state(c)
-    keys = {s: select(c, s)[0] for s in SELECTS}  # §5.1: shown even when the select is unavailable
+    keys = {s: select(c, s, model)[0] for s in SELECTS}  # §5.1: shown even when the select is unavailable
     attrs = {s: k and _text(k) for s, k in keys.items()}
     attrs.update({"completed_segments": completed if task_open(c) else None, "current_segment": current,
                   "vacuum_state": key})
@@ -452,7 +458,29 @@ SELECTS = {
 }
 SMART_HOST, CLEAN_ROUTE = t.AutoSwitchProperty.CLEANGENIUS.value, t.AutoSwitchProperty.CLEANING_ROUTE.value
 HUMIDITY_WRITE = {"slightly_dry": 5, "moist": 16, "wet": 27}  # §1, 28.1
-ROUTE_WRITE = {"quick": int(t.CleaningRoute.QUICK), "standard": int(t.CleaningRoute.STANDARD)}
+ROUTE_WRITE = {"quick": int(t.CleaningRoute.QUICK), "standard": int(t.CleaningRoute.STANDARD),
+               "intensive": int(t.CleaningRoute.INTENSIVE), "deep": int(t.CleaningRoute.DEEP)}
+# #29: on the V50 Ultra (fw 4.3.9) the vendor app offers all four routes in every cleaning mode. Other models keep
+# Tasshack's two until a user confirms the same there.
+FOUR_ROUTES = ("quick", "standard", "intensive", "deep")
+FOUR_ROUTE_MODELS = {"mova.vacuum.r2582a"}
+
+
+def select_options(suffix, model=None):
+    """The options of a select on this robot model."""
+    if suffix == "cleaning_route" and model in FOUR_ROUTE_MODELS:
+        return FOUR_ROUTES
+    return SELECTS[suffix][1]
+
+
+def group_humidity(c):
+    """Byte 2 of 4.23 when it is a humidity level (1..3) and the robot answered that it has no 28.1, else None (§5.4)
+    [T dreame/device.py:1049-1078]; observed on r2257o: no 28.1, 4.23 = 0x030000 while the integration showed wet."""
+    if num(c, (28, 1)) is not None or not absent(c, (28, 1)):  # 28.1 wins; one not read yet may still come
+        return None
+    group = num(c, (4, 23))
+    level = None if group is None or not 0 <= group <= 0xFFFFFFFF else (group >> 16) & 0xFF
+    return level if level in t.MOP_PAD_HUMIDITY_NAMES else None
 
 
 def humidity(value):
@@ -460,7 +488,7 @@ def humidity(value):
     return None if value is None else "slightly_dry" if value < 6 else "wet" if value > 26 else "moist"
 
 
-def select(c, suffix):
+def select(c, suffix, model=None):
     """(current option or None, raw robot value) of one select. A value that is no option gives None."""
     if suffix == "cleangenius":
         value = auto_switch(c, SMART_HOST)
@@ -473,10 +501,15 @@ def select(c, suffix):
     elif suffix == "mop_pad_humidity":
         value = num(c, (28, 1))
         key = humidity(value)
+        level = group_humidity(c)
+        if level is not None:  # no 28.1: the level in byte 2 of 4.23
+            value, key = level, t.MOP_PAD_HUMIDITY_NAMES[level]
     elif suffix == "cleaning_route":
         value = auto_switch(c, CLEAN_ROUTE)
         key = {4: "quick", 1: "standard"}.get(value)
-        if value in (2, 3) and mode(c) in ("sweeping", "sweeping_and_mopping"):
+        if model in FOUR_ROUTE_MODELS:
+            key = t.CLEANING_ROUTE_NAMES.get(value)
+        elif value in (2, 3) and mode(c) in ("sweeping", "sweeping_and_mopping"):
             key = "standard"  # [Tasshack: cleaning_route]
     elif suffix == "mop_temperature":
         value = num(c, (28, 46))
@@ -513,9 +546,9 @@ def select_available(c, suffix):
     return False
 
 
-def select_write(c, suffix, option):
+def select_write(c, suffix, option, model=None):
     """(property, value) to write for an option, or None (unknown option, or 4.23 unknown for the mode)."""
-    if option not in SELECTS.get(suffix, ("", ()))[1]:
+    if suffix not in SELECTS or option not in select_options(suffix, model):
         return None
     if suffix == "cleangenius":
         return (4, 50), json.dumps({"k": SMART_HOST, "v": SELECTS[suffix][1].index(option)}, separators=(",", ":"))
@@ -530,5 +563,7 @@ def select_write(c, suffix, option):
     if suffix == "suction_level":
         return (4, 4), SELECTS[suffix][1].index(option)
     if suffix == "mop_pad_humidity":
+        if group_humidity(c) is not None:  # §5.4: byte 2 replaced, the other bytes kept
+            return (4, 23), (num(c, (4, 23)) & ~0xFF0000) | (t.MopPadHumidity[option.upper()] << 16)
         return (28, 1), HUMIDITY_WRITE[option]
     return (28, 46), SELECTS[suffix][1].index(option)  # mop_temperature

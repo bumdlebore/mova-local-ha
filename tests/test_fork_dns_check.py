@@ -34,7 +34,7 @@ def test_primary_dns_is_none_without_one():
     assert entry.primary_dns_ipv4(None) is None
 
 
-def _preflight_ctx(monkeypatch, tls_files, tmp_path, network_info):
+def _preflight_ctx(monkeypatch, tls_files, tmp_path, network_info, **options):
     """The Context run_preflight hands to preflight.run_all, with the Supervisor answering network_info."""
     async def supervisor_get(path):
         return network_info if path == "/network/info" else None
@@ -43,7 +43,7 @@ def _preflight_ctx(monkeypatch, tls_files, tmp_path, network_info):
         return []
 
     async def go():
-        app = await entry.start(wcfg(tls_files, broker_port=0, web_port=0), tmp_path, "127.0.0.1")
+        app = await entry.start(wcfg(tls_files, broker_port=0, web_port=0, **options), tmp_path, "127.0.0.1")
         try:
             monkeypatch.setattr(entry, "supervisor_get", supervisor_get)
             monkeypatch.setattr(entry.preflight, "run_all", run_all)
@@ -60,6 +60,12 @@ def test_dns_check_asks_the_hosts_dns_server(monkeypatch, tls_files, tmp_path):
 
 def test_dns_check_falls_back_to_the_gateway_without_a_supervisor_answer(monkeypatch, tls_files, tmp_path):
     assert _preflight_ctx(monkeypatch, tls_files, tmp_path, None).resolver is None  # None: the default gateway
+
+
+def test_dns_check_resolver_option_wins_over_the_hosts_dns_server(monkeypatch, tls_files, tmp_path):
+    """Upstream 0.3.17 added the option (#17); when it is set the fork does not ask the Supervisor."""
+    ctx = _preflight_ctx(monkeypatch, tls_files, tmp_path, NETWORK_INFO, dns_check_resolver="192.0.2.99")
+    assert ctx.resolver == "192.0.2.99"
 
 
 def test_wrong_answer_names_the_server_it_asked():
