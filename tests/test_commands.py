@@ -4,10 +4,13 @@ A fake robot runs the real guard on every call, so each test also proves the gua
 """
 import asyncio
 import json
+import logging
+
+import types
 
 import pytest
 
-from mova_local import commands
+from mova_local import commands, entities
 from mova_local.commands import Commands
 from mova_local.guard import INTERNAL, Guard
 from mova_local.store import Store
@@ -202,6 +205,7 @@ def test_robot_errors_are_logged_not_raised(tmp_path, caplog):
 
 SMART_OFF = '[{"k":"SmartHost","v":0},{"k":"CleanRoute","v":1}]'
 PLAIN = {(4, 50): SMART_OFF, (4, 23): 0x030200, (4, 26): 0, (4, 7): 0, (28, 46): 0}  # sweeping and mopping; bytes 1 and 2 carry
+NO_28_1 = {**PLAIN, (entities.ABSENT, 28, 1): 0}  # the robot answered that it has no 28.1
 # other settings; custom mode and task known (the gates fail closed)
 
 
@@ -226,6 +230,65 @@ def test_select_writes(tmp_path, suffix, option, call):
         await settle(cmd, 0.15)
         assert robot.calls == [call]
         assert robot.reads[0][-1] == (call[1][0]["siid"], call[1][0]["piid"])  # the written property is read back
+    drive(tmp_path, {**PLAIN, (28, 1): 16}, body)  # 28.1 known: the humidity is written there
+
+
+@pytest.mark.parametrize("option, value", [("slightly_dry", 0x011E01), ("moist", 0x021E01), ("wet", 0x031E01)])
+def test_mop_pad_humidity_without_28_1_writes_byte_2_of_a_fresh_4_23(tmp_path, option, value):
+    async def body(robot, cmd):
+        robot.fresh = {(4, 23): 0x021E01}  # newer than the cached 0x030200
+        cmd.select("mop_pad_humidity", option.encode())
+        await settle(cmd, 0.15)
+        assert robot.reads[0] == [(4, 23)] and robot.calls == [prop(4, 23, value)]  # bytes 0 and 1 kept
+    drive(tmp_path, NO_28_1, body)
+
+
+@pytest.mark.parametrize("group", [0x040000, 0x100030000])
+def test_mop_pad_humidity_refused_when_the_fresh_4_23_moves_the_write_to_28_1(tmp_path, group):
+    async def body(robot, cmd):
+        robot.fresh = {(4, 23): group}  # byte 2 no longer a level (or 4.23 out of range): the write would go to 28.1
+        cmd.select("mop_pad_humidity", b"wet")
+        await settle(cmd, 0.15)
+        assert robot.reads[0] == [(4, 23)] and robot.calls == []
+    drive(tmp_path, NO_28_1, body)
+
+
+# What an L10 Ultra (dreame.vacuum.r2257o, fw 4.3.9, no 28.1) reported for 4.23 before and after each humidity write
+@pytest.mark.parametrize("before, option, after", [
+    (0x030003, "moist", 0x020003),  # mopping after sweeping
+    (0x020003, "wet", 0x030003),
+    (0x030000, "moist", 0x020000),  # sweeping and mopping
+    (0x020000, "slightly_dry", 0x010000),
+    (0x010000, "wet", 0x030000),
+])
+def test_l10_ultra_humidity_writes(tmp_path, before, option, after):
+    async def body(robot, cmd):
+        cmd.select("mop_pad_humidity", option.encode())
+        await settle(cmd, 0.15)
+        assert robot.reads[0] == [(4, 23)] and robot.calls == [prop(4, 23, after)]
+    drive(tmp_path, {**NO_28_1, (4, 23): before}, body)
+
+
+def test_mop_pad_humidity_goes_to_28_1_while_28_1_is_not_read_yet(tmp_path):
+    """Before the read that brings 28.1 (it comes after the core poll), a robot that has it must not get 4.23."""
+    async def body(robot, cmd):
+        cmd.select("mop_pad_humidity", b"moist")
+        await settle(cmd, 0.15)
+        assert robot.calls == [prop(28, 1, 16)]
+    drive(tmp_path, PLAIN, body)
+
+
+@pytest.mark.parametrize("model, option, call", [
+    ("mova.vacuum.r2582a", "intensive", [prop(4, 50, '{"k":"CleanRoute","v":2}')]),
+    ("mova.vacuum.r2582a", "deep", [prop(4, 50, '{"k":"CleanRoute","v":3}')]),
+    ("dreame.vacuum.r2416", "deep", []),  # #29: four routes only where a user confirmed them
+])
+def test_four_routes_on_the_v50(tmp_path, model, option, call):
+    async def body(robot, cmd):
+        robot.cfg = types.SimpleNamespace(device_model=model)
+        cmd.select("cleaning_route", option.encode())
+        await settle(cmd, 0.15)
+        assert robot.calls == call
     drive(tmp_path, PLAIN, body)
 
 
@@ -295,6 +358,14 @@ def test_clean_segment_two_rooms_repeats_two(tmp_path):
     drive_rooms(tmp_path, {(4, 4): 2, (28, 1): 27}, body)
 
 
+def test_clean_segment_water_from_4_23_without_28_1(tmp_path):
+    async def body(robot, cmd):
+        cmd.send_command(b'{"command":"clean_segment","segments":[3]}')
+        await settle(cmd)
+        assert robot.calls == [clean([3, 1, 2, 1, 1])]  # byte 2 of 4.23 = 1: slightly dry
+    drive_rooms(tmp_path, {(4, 4): 2, (4, 23): 0x010000, (entities.ABSENT, 28, 1): 0}, body)
+
+
 def test_clean_segment_defaults_and_single_id(tmp_path):
     async def body(robot, cmd):
         cmd.send_command(b'{"command":"clean_segment","segments":7}')
@@ -340,6 +411,72 @@ def test_clean_segment_one_per_five_seconds(tmp_path):
         await settle(cmd)
         assert len(robot.calls) == 1
     drive_rooms(tmp_path, {}, body)
+
+
+SEGMENTS = {"8_3": 3, "8_5": 5, "8_7": 7}  # HA segment id -> room id of saved map 8
+
+
+def drive_segments(tmp_path, values, body, segments=SEGMENTS):
+    async def go():
+        robot = FakeRobot(tmp_path, values)
+        rooms = None if segments is None else frozenset(segments.values())
+        cmd = Commands(robot, rooms=lambda: rooms, segments=lambda: segments)
+        try:
+            await body(robot, cmd)
+        finally:
+            await cmd.stop()
+    run(go())
+
+
+def test_clean_segments_rooms_in_the_given_order(tmp_path):
+    async def body(robot, cmd):
+        cmd.clean_segments(b'["8_7", "8_3"]')  # HA publishes json_dumps of the segment ids
+        await settle(cmd)
+        assert robot.calls == [clean([7, 1, 2, 3, 1], [3, 1, 2, 3, 1])]  # as clean_segment: repeats 1, 4.4, 28.1
+    drive_segments(tmp_path, {(4, 4): 2, (28, 1): 27}, body)
+
+
+def test_clean_segments_leaves_out_ids_not_on_the_current_map(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def body(robot, cmd):
+        cmd.clean_segments(b'["9_3", "8_5", "8_99"]')  # another saved map, then a room the map no longer has
+        await settle(cmd)
+        assert robot.calls == [clean([5, 1, 1, 2, 1])]
+    drive_segments(tmp_path, {}, body)
+    assert "2 of 3 segments not on the current map" in caplog.text
+
+
+@pytest.mark.parametrize("payload, segments", [
+    (b'["9_3"]', SEGMENTS),  # none on the current map
+    (b'[]', SEGMENTS),
+    (b'["8_3", 3]', SEGMENTS),  # not all strings
+    (b'["8_3", null]', SEGMENTS),
+    (b'{"segments": ["8_3"]}', SEGMENTS),
+    (b'{"8_3": "Kitchen"}', SEGMENTS),  # an object keyed by a known id is still not a list
+    (b'"8_3"', SEGMENTS),
+    (b'["8_3"', SEGMENTS),  # not JSON
+    (b'\xff', SEGMENTS),
+    (b'[' * 2000 + b']' * 2000, SEGMENTS),  # nested lists: not strings
+    (json.dumps(["8_3"] + [f"9_{i}" for i in range(commands.PAYLOAD_MAX // 8)]).encode(), SEGMENTS),  # too long
+    (b'["8_3", "8_3"]', SEGMENTS),  # not distinct: clean_segment refuses it
+    (b'["8_3"]', None),  # no map yet
+])
+def test_clean_segments_refused(tmp_path, payload, segments):
+    async def body(robot, cmd):
+        cmd.clean_segments(payload)
+        await settle(cmd, 0.1)
+        assert robot.calls == []
+    drive_segments(tmp_path, {}, body, segments)
+
+
+def test_clean_segments_shares_the_clean_segment_limit(tmp_path):
+    async def body(robot, cmd):
+        cmd.send_command(b'{"command":"clean_segment","segments":[3]}')
+        cmd.clean_segments(b'["8_5"]')
+        await settle(cmd)
+        assert robot.calls == [clean([3, 1, 1, 2, 1])]
+    drive_segments(tmp_path, {}, body)
 
 
 @pytest.mark.parametrize("payload", [

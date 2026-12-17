@@ -189,6 +189,7 @@ def test_vacuum_button_switch_configs(tls_files, tmp_path):
             assert (v["state_topic"], v["command_topic"], v["set_fan_speed_topic"], v["send_command_topic"]) == (
                 f"{BASE}/vacuum/state", f"{BASE}/vacuum/command", f"{BASE}/vacuum/set_fan_speed",
                 f"{BASE}/vacuum/send_command")
+            assert v["clean_segments_command_topic"] == f"{BASE}/vacuum/clean_segments"  # §2.3 vacuum.clean_area
             assert v["fan_speed_list"] == ["silent", "standard", "strong", "turbo"]
             assert set(v["supported_features"]) == {"start", "pause", "stop", "return_home", "locate", "status",
                                                     "fan_speed", "send_command"}
@@ -278,6 +279,26 @@ def test_select_config_state_and_write(tls_files, tmp_path):
             cmd = await ctrl(c)
             assert cmd["method"] == "set_properties"
             assert cmd["params"] == [{"did": DID, "siid": 4, "piid": 23, "value": 0x020102}]
+    run(go())
+
+
+def test_l10_ultra_without_28_1_shows_the_humidity_of_4_23(tls_files, tmp_path):
+    """The reply an L10 Ultra (dreame.vacuum.r2257o, fw 4.3.9) gave to a read of 28.1, 4.23 and 28.46: error items
+    without a piid for 28.1 and 28.46, and 4.23 = 0x030003 while its humidity select showed wet."""
+    from test_cloud_api import ctrl, reply
+
+    async def go():
+        async with ha_ctx(tls_files, tmp_path, **SHADOW) as (ha, (app, c, aport, bport)):
+            await ha.until(lambda: f"select.{P}_shadow_mop_pad_humidity" in by_entity(ha))
+            task = asyncio.create_task(app.robot.get_properties([(28, 1), (4, 23), (28, 46)]))
+            cmd = await ctrl(c)
+            await reply(c, cmd["id"], [{"siid": 28, "did": DID, "code": -1},
+                                       {"siid": 4, "did": DID, "piid": 23, "value": 196611, "code": 0},
+                                       {"siid": 28, "did": DID, "code": -1}])
+            await task
+            await ha.until(lambda: ha.retained.get(f"{BASE}/select/mop_pad_humidity/state") == b"wet")
+            assert json.loads(ha.retained[f"{BASE}/select/mop_pad_humidity/attributes"]) == {"value": 3}
+            assert json.loads(ha.retained[f"{BASE}/vacuum/attributes"])["mop_pad_humidity"] == "Wet"
     run(go())
 
 

@@ -11,7 +11,8 @@ Conventions and placeholders: `PROTOCOL.md` §0 and `EXTRAS.md` (`<DID>`, `<P>` 
 Evidence tags in this file:
 - `[observed]`: seen in the state dump of a running setup (all entities of one robot, fw 4.3.9, taken while docked), in its dashboard page and HA packages, or in this repo's code.
 - `[Tasshack]`: read from the source of Tasshack dreame-vacuum v2.0.3 (MIT). File names are given, line numbers are not.
-- `[inferred]`: a decision or reasoning of this spec. Everything about Home Assistant's own MQTT platforms is `[inferred]`: no HA source was available when this was written (§12 Q1).
+- `[inferred]`: a decision or reasoning of this spec. Everything about Home Assistant's own MQTT platforms is `[inferred]` unless tagged `[HA: <file>]`: no HA source was available when this spec was first written (§12 Q1).
+- `[HA: <file>]`: read from Home Assistant core 2026.12.2, `homeassistant/components/<file>`.
 
 "The page" is the user's custom dashboard page. "The packages" are the user's HA packages (notifications, extras, say, assistant). Neither is in this repo.
 
@@ -32,7 +33,7 @@ Reuse, do not rebuild: `robot.call` and `robot.get_properties` (guard, cache), `
 | Auto-switch settings | property 4.50: a JSON string holding a list of `{"k": <key>, "v": <int>}`; one setting is written as `set_properties` 4.50 = `{"k":"<key>","v":<int>}` | [Tasshack: device.py `set_auto_switch_property`] |
 | CleanGenius, route keys | `SmartHost`, `CleanRoute` (`tables.AutoSwitchProperty`) | [Tasshack] |
 | Cleaning mode group value | property 4.23, one integer: bits 0-1 mode, byte 1 self-clean value, byte 2 water level. Mode bits: 0 = sweeping and mopping, 1 = mopping, 2 = sweeping, 3 = mopping after sweeping (0 and 2 are swapped against `tables.CleaningMode` on robots with mop pad lifting) | [Tasshack: device.py `split_group_value`, `_update_cleaning_mode`] |
-| Mop pad humidity | property 28.1 (wetness level): 5 = slightly dry, 16 = moist, 27 = wet | [Tasshack: `_update_water_level`]; 16 with "Moist" [observed] |
+| Mop pad humidity | property 28.1 (wetness level): 5 = slightly dry, 16 = moist, 27 = wet; a robot without 28.1: byte 2 of 4.23, 1 = slightly dry, 2 = moist, 3 = wet | [Tasshack: `_update_water_level`, `_cleaning_mode_changed`]; 16 with "Moist" [observed]; no 28.1 and 4.23 = 0x030000 while the integration showed "Wet" [observed on `dreame.vacuum.r2257o`] |
 | Cleaning record | event 4.1; arguments by piid: 1 status, 2 time (min), 3 area (m²), 8 start time (epoch s), 13 completed, 10 a JSON string with `cmc`, `area_clean_detail`, `multime`, `pet` | [Tasshack: types.py `CleaningHistory`]; HA-INTEGRATION §6 |
 | Consumables | % and hours: 9.2/9.1 main brush, 10.2/10.1 side brush, 11.1/11.2 filter, 16.1/16.2 sensors, 30.2/30.1 wheel | RULES §3.3 (measured) for the first four; wheel from `tables.py`, [inferred] |
 
@@ -64,11 +65,13 @@ Fixed command table. Anything else is refused and logged by name. There is no pa
 
 | `command` | `params` | Validation | Robot call |
 |---|---|---|---|
-| `clean_segment` | `segments`: int or list of ints; `repeats`: int, optional | 1 to 32 distinct room ids, each one a room of the current map (§6.5), else the whole command is refused; `repeats` 1..3, default 1; unknown keys refused; booleans are not ints | 4/1 as in §1, one item per room: `[id, repeats, suction, water, 1]`, `suction` = cached 4.4 (default 1), `water` = the mop pad humidity level 1..3 that the humidity select reads from 28.1 (§5.4; default 2). On a robot with a self-wash base the integration sends that level here, not raw 4.5 [Tasshack: `clean_segment`, status `water_volume`; defaults inferred] |
+| `clean_segment` | `segments`: int or list of ints; `repeats`: int, optional | 1 to 32 distinct room ids, each one a room of the current map (§6.5), else the whole command is refused; `repeats` 1..3, default 1; unknown keys refused; booleans are not ints | 4/1 as in §1, one item per room: `[id, repeats, suction, water, 1]`, `suction` = cached 4.4 (default 1), `water` = the mop pad humidity level 1..3 that the humidity select reads (§5.4: 28.1, else byte 2 of 4.23; default 2). On a robot with a self-wash base the integration sends that level here, not raw 4.5 [Tasshack: `clean_segment`, status `water_volume`; defaults inferred] |
 | `remote_control_move_step` | `rotation`: int, `velocity`: int | both required; `rotation` −180..180, `velocity` −300..300 [inferred from the page's values 0, ±45, 180 and 0, 200]; unknown keys refused | `set_properties` 4.15 as in §1. `audio` is `"true"` on the first step after 30 s without one, else `"false"` [Tasshack sends `true` once per session; the 30 s is inferred]. `random` = a fresh random integer |
 | `request_map` | none | | §6.4 map request |
 
 - `clean_segment` honours the existing option `select_saved_map_before_room_clean` (PROTOCOL §9) [inferred].
+- `vacuum.clean_area` (HA's areas, Home Assistant 2026.5 or later): the vacuum also gets `clean_segments_command_topic` = `<base>/vacuum/clean_segments`, and the state JSON carries `segments` = `{"<map id>_<room id>": <room name>}` for the rooms of the saved map (§6.5) [HA: mqtt/vacuum.py]. HA turns its clean-area feature on with the first state that has segments, keeps the area-to-segment mapping itself, and publishes the mapped ids as one JSON list of strings [HA: vacuum/services.py, mqtt/vacuum.py]. The ids of the current map become one `clean_segment` of those rooms in that order (same validation, defaults and limit). Ids of another saved map are left out, as the integration does [Tasshack: vacuum.py `async_clean_segments`]; so are ids of a room the map no longer has [inferred]. Nothing left, not a JSON list of strings, or no map yet: refused. The map id keeps a room mapped on one saved map from standing in for the same room id on another.
+- Only the rooms of the current saved map are offered (the integration offers every saved map's rooms, grouped by map; HA's MQTT vacuum has no group). A renamed, new or removed room, or on a robot with several saved maps a switch to another map, replaces the list, and HA raises its "segments changed" repair until the area mapping is saved again [HA: mqtt/vacuum.py, vacuum/entity.py].
 - Refused while the robot is offline. Refusals are logged with the reason and never raised; HA gets no error back over MQTT [inferred]. The page shows its toast on the service call's own result, as it does today.
 
 ### 2.4 Edits to the page (exact)
@@ -89,7 +92,7 @@ Nothing else in the page changes: it reads states as raw keys, the map through `
 - `trigger.to_state.attributes.friendly_name` stays the same text if the names of §5 are used.
 
 ### 2.6 What goes away with the integration
-About 210 other entities (settings switches and numbers, do-not-disturb, per-room selects, saved-map cameras), all `dreame_vacuum.*` services (zones, map edit, room rename, restore map), history maps, the Wi-Fi map, obstacle photos, HA's own room cleaning by area. The schedule, extra-zone and obstacle endpoints of EXTRAS stay. If one of these is missed later, it gets its own entity here; it is not a reason to keep the integration.
+About 210 other entities (settings switches and numbers, do-not-disturb, per-room selects, saved-map cameras), all `dreame_vacuum.*` services (zones, map edit, room rename, restore map), history maps, the Wi-Fi map, obstacle photos. HA's own room cleaning by area is back as `vacuum.clean_area` (§2.3). The schedule, extra-zone and obstacle endpoints of EXTRAS stay. If one of these is missed later, it gets its own entity here; it is not a reason to keep the integration.
 
 ## 3. Rules for every entity
 
@@ -144,9 +147,9 @@ Simplified from the integration's status logic [Tasshack: device.py]; each is a 
 Count: the consumers reference 51 distinct ids. 3 are not entities (§5.7), 4 are already published by this add-on, 1 is a camera that is neither the integration's nor this add-on's. That leaves 43 integration entities. The page needs 6 more that the id list missed (the map camera and five `*_time_left` sensors). This spec defines **49 entities**: 1 vacuum, 1 camera, 36 sensors, 1 binary sensor, 6 selects, 3 buttons, 1 switch.
 
 ### 5.1 `vacuum.<P>` (name: empty, so the entity carries the device name)
-MQTT vacuum, state schema. `supported_features`: `start`, `pause`, `stop`, `return_home`, `locate`, `status`, `fan_speed`, `send_command` [inferred names]. No battery feature (the battery sensor has it).
+MQTT vacuum, state schema. `supported_features`: `start`, `pause`, `stop`, `return_home`, `locate`, `status`, `fan_speed`, `send_command` [inferred names]. No battery feature (the battery sensor has it). Clean area has no name in this list: HA adds the feature itself once a state carries `segments` (§2.3) [HA: mqtt/vacuum.py].
 
-State JSON on `<base>/vacuum/state`: `{"state": <s>, "fan_speed": <f>}`.
+State JSON on `<base>/vacuum/state`: `{"state": <s>, "fan_speed": <f>}`, plus `segments` (§2.3) once a saved map with rooms is known.
 - `<s>` from 2.1 by the integration's table [Tasshack: vacuum.py `STATE_CODE_TO_STATE`], extracted into `tables.py`. In short:
 
 | HA state | Robot states (2.1 names) |
@@ -172,6 +175,7 @@ Commands on `<base>/vacuum/command` (payload = the HA command word [inferred]):
 | `locate` | 7/1 | [Tasshack] |
 | set fan speed | 4.4 = 0..3 | [Tasshack: `set_suction_level`] |
 | send command | §2.3 | |
+| clean area (`<base>/vacuum/clean_segments`) | §2.3 | [HA: mqtt/vacuum.py] |
 
 Attributes (`<base>/vacuum/attributes`). Only what the consumers read [observed in the page]:
 
@@ -240,8 +244,8 @@ State = the current key; `options` fixed; attribute `value` = the raw integer. C
 | `cleangenius` | CleanGenius | `off`, `routine_cleaning`, `deep_cleaning` (0, 1, 2) [observed] | `SmartHost` in 4.50 | 4.50 `{"k":"SmartHost","v":n}` | not `task_open` |
 | `cleaning_mode` | Cleaning Mode | `sweeping`, `mopping`, `sweeping_and_mopping`, `mopping_after_sweeping` | `mode` (§4.2) | 4.23 with bits 0-1 replaced, the other bytes kept. Refused when 4.23 is unknown | not `genius`, not `custom`, and not (`task_open` with mode `mopping_after_sweeping`) |
 | `suction_level` | Suction Level | `quiet`, `standard`, `strong`, `turbo` (0..3) | 4.4 | 4.4 | not `genius`, not `custom`, mode ≠ `mopping` |
-| `mop_pad_humidity` | Mop Pad Humidity | `slightly_dry`, `moist`, `wet` | 28.1: below 6 → slightly_dry, above 26 → wet, else moist [Tasshack: `_wetness_level_changed`]. The integration also takes byte 2 of 4.23 when it is 1..3; which one wins on this robot is checked in slice 4 | 28.1 = 5, 16 or 27 | not `genius`, not `custom`, not `task_open`, mode ≠ `sweeping` |
-| `cleaning_route` | Route | `quick`, `standard` [observed for this model]; values 4 and 1 (`tables.CleaningRoute`) | `CleanRoute` in 4.50; 2 and 3 read `standard` when the mode vacuums [Tasshack] | 4.50 `{"k":"CleanRoute","v":n}` | not `genius`, not `custom`, not `task_open`, value above 0 |
+| `mop_pad_humidity` | Mop Pad Humidity | `slightly_dry`, `moist`, `wet` | 28.1: below 6 → slightly_dry, above 26 → wet, else moist [Tasshack: `_wetness_level_changed`]. A robot without 28.1 keeps the level in byte 2 of 4.23 (1..3) [Tasshack: `_cleaning_mode_changed`]. Byte 2 is used only once a read of 28.1 came back with an error code or without 28.1 in the answer: until then 28.1 may still come (it is read after the core poll, and the V50 has it). A cached 28.1 wins when both are there [inferred] | 28.1 = 5, 16 or 27; without 28.1, byte 2 of 4.23 = 1, 2 or 3 [Tasshack: `_update_water_level`] with the other bytes kept, from a read of 4.23 right before the write. Refused when that read fails or leaves no level in byte 2 | not `genius`, not `custom`, not `task_open`, mode ≠ `sweeping` |
+| `cleaning_route` | Route | `quick`, `standard`, `intensive`, `deep` on the V50 Ultra (`mova.vacuum.r2582a`, the vendor app offers all four in every mode, #29); `quick`, `standard` on other models; values 4, 1, 2, 3 (`tables.CleaningRoute`) | `CleanRoute` in 4.50; on other models 2 and 3 read `standard` when the mode vacuums [Tasshack] | 4.50 `{"k":"CleanRoute","v":n}` | not `genius`, not `custom`, not `task_open`, value above 0 |
 | `mop_temperature` | Mop Temperature | `normal`, `warm` (0, 1) [Tasshack; the option list was empty in the dump] | 28.46 | 28.46 | not `genius`, not `custom`, mode ≠ `sweeping` |
 
 - In the dump five of the six were `unavailable` because CleanGenius was on [observed]. The page relies on that: it then shows the vacuum attribute read-only with "managed by CleanGenius".
@@ -283,6 +287,7 @@ Each row exists only once the robot answered its property (PHASE2 §A). Writes a
 | `dynamic_obstacle_cleaning` | switch (changed) | 28.18 | | on while 4.22 value 2 is off: 4.22 \| 2 and 28.18 = 1 |
 | `ai_pet_detection` | switch (changed) | 4.22 value 16 | | the app's pet care: 4.22, 4.50 `PetPartClean` (when in the list) and, on, 15.1 = 2 |
 | `video_prompt_level` | select (new) | 4.50 `MonitorPromptLevel` | `weak` (0), `strong` (1), `quiet` (2) | 4.50 |
+| `mopping_type` | select (new) | 4.50 `CleanType` | `daily` (0), `accurate` (1), `deep` (2) | 4.50. Not built when 4.50 also lists `CleanRoute`: the route select covers it [Tasshack: select.py `MOPPING_TYPE`]. Tasshack also needs a self-wash base and no custom mopping route (a flag of its model table); neither is checked here. Unavailable while `task_open` [Tasshack: types.py `PROPERTY_AVAILABILITY`] |
 | `voice_assistant_language` | select (changed) | 7.10, 7.15 | the codes of 7.15 (comma list) plus the current 7.10; today's fixed list without 7.15 | 7.10; with 7.5 = 1 first in the same set when the assistant is off |
 | `acknowledge_self_clean_error` | button (new, `station.py`) | 28.32 | available while 28.32 ≠ 0 | 28.32 = 0 |
 
