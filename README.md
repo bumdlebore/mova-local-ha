@@ -50,7 +50,7 @@ Developed and tested on a MOVA V50 Ultra, firmware 4.3.9. Users run it on other 
 </tr>
 </table>
 
-The clips show my own dashboard card in a browser demo with simulated states and a made-up apartment. The card is not in this repository yet. Everything it does goes through the entities this add-on publishes.
+The clips show my own dashboard card in a browser demo with simulated states and a made-up apartment. The card is in [card/](card/README.md). Everything it does goes through the entities this add-on publishes.
 
 ## How it works
 
@@ -160,6 +160,7 @@ The project is developed and tested on a MOVA V50 Ultra (`mova.vacuum.r2582a`, f
 | MOVA E40 Ultra | | Reddit (firmware 4.3.9_1801) |
 | Dreame X50 Ultra (US) | `dreame.vacuum.r2489k` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
 | Dreame X50 Ultra (EU) | `dreame.vacuum.r9538a` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
+| Dreame X50 Master (EU) | `dreame.vacuum.r9434j` | [PR #44](https://github.com/JustAnotherPU/mova-local-ha/pull/44) (firmware 4.3.9_3872, real-time video with `hub_gateway: on`) |
 | Dreame X60 Ultra (EU) | | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
 | Dreame (L-series Pro Ultra) | `dreame.vacuum.r9419h` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2), [#6](https://github.com/JustAnotherPU/mova-local-ha/pull/6) |
 | Dreame | `dreame.vacuum.r2338a` | [#10](https://github.com/JustAnotherPU/mova-local-ha/issues/10) |
@@ -171,7 +172,7 @@ Dreame robots need `vendor: dreame` and `broker_port: 19973` ([docs/DOCKER.md](d
 <details>
 <summary><b>Where is the dashboard card from the screenshots?</b></summary>
 
-It isn't public yet. It still needs a simple way to export your own floor plan. The add-on works with any Home Assistant card in the meantime.
+In [card/](card/README.md), with install steps and a script that exports your own floor plan from the add-on. It works with any robot the add-on runs, MOVA or Dreame; the station picture is the MOVA V50's. The add-on also works with any other Home Assistant card.
 </details>
 
 <details>
@@ -193,6 +194,7 @@ No. The add-on publishes its own entities. Version 0.1 used [Tasshack dreame-vac
 | [docs/EXTRAS.md](docs/EXTRAS.md) | Schedules, voice packs, speech and other extras |
 | [docs/RULES.md](docs/RULES.md) | Safety rules and config options |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | What the robot sends and expects |
+| [docs/CONNECTIVITY.md](docs/CONNECTIVITY.md) | Hosts a Dreame robot was seen contacting, and what to block |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
 ## Development

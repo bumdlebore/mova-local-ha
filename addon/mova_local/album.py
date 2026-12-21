@@ -88,6 +88,77 @@ KEY_TEXT = re.compile(rb"[\x21-\x7e]{16}")  # docs/VIDEO.md §6: a 16-character 
 CANARY_AFTER = 15.0  # inferred: s after a Take photo before its album file is asked for (fmgr.sh encrypts it async)
 
 
+def _gif_sub_blocks(data, pos):
+    """Walks a GIF sub-block chain (length byte, that many bytes, repeat) to its terminator; the position
+    just after the terminator, or None if the chain runs past the end of `data`."""
+    while True:
+        if pos >= len(data):
+            return None
+        n = data[pos]
+        pos += 1
+        if n == 0:
+            return pos
+        pos += n
+        if pos > len(data):
+            return None
+
+
+def _gif_problem(data):
+    """None if `data` is a syntactically complete GIF, else a short reason naming the offset and block tag
+    where the walk stopped: header, logical screen descriptor, optional global colour table, at least one
+    `0x2C` image block, and a `0x3B` trailer. Trailing NUL padding after the trailer is allowed. `pet` album
+    entries had never been exercised upstream (docs/PHOTOS.md), so only the magic was ever checked; this
+    walks the whole block stream."""
+    if len(data) < 13:
+        return f"truncated header ({len(data)} bytes)"
+    if data[:6] not in (b"GIF87a", b"GIF89a"):
+        return "bad header"
+    packed = data[10]
+    pos = 13
+    if packed & 0x80:  # global colour table
+        pos += 3 * (2 ** ((packed & 0x07) + 1))
+    saw_image = False
+    last = None
+    while pos < len(data):
+        tag_pos = pos
+        tag = data[pos]
+        last = (tag_pos, tag)
+        pos += 1
+        if tag == 0x3B:  # trailer
+            if not saw_image:
+                return f"trailer at {tag_pos} before any image block (tag 0x3b)"
+            if data[pos:].strip(b"\x00"):
+                return f"data after trailer at {pos} (tag 0x3b)"
+            return None
+        if tag == 0x21:  # extension block: label byte, then a sub-block chain
+            if pos >= len(data):
+                return f"truncated extension at {tag_pos} (tag 0x21)"
+            pos = _gif_sub_blocks(data, pos + 1)
+        elif tag == 0x2C:  # image descriptor: left/top/width/height (2 each) + packed byte
+            if pos + 9 > len(data):
+                return f"truncated image descriptor at {tag_pos} (tag 0x2c)"
+            local_packed = data[pos + 8]
+            pos += 9
+            if local_packed & 0x80:  # local colour table
+                pos += 3 * (2 ** ((local_packed & 0x07) + 1))
+            if pos >= len(data):
+                return f"truncated image data at {tag_pos} (tag 0x2c)"
+            pos = _gif_sub_blocks(data, pos + 1)  # +1: the LZW minimum code size byte
+            saw_image = True
+        else:
+            return f"unexpected tag 0x{tag:02x} at {tag_pos}"
+        if pos is None:
+            return f"truncated sub-block chain at {tag_pos} (tag 0x{tag:02x})"
+    if last is None:
+        return f"no blocks after the header at offset {pos}"
+    return f"no trailer after {len(data)} bytes (last block at {last[0]}, tag 0x{last[1]:02x})"
+
+
+def _gif_ok(data):
+    """True if `_gif_problem` finds nothing wrong with `data` (a complete GIF block stream, not just magic)."""
+    return _gif_problem(data) is None
+
+
 class Unencrypted(AlbumError):
     """The upload came back without the pwd layer: the robot may have taken its empty-pwd branch, which deletes the
     original (fds_hook.sh:280-287, 363). data: the plain file (perhaps the only copy left), or None."""
@@ -445,6 +516,15 @@ class AlbumExport:
         if not retry and obj is not None:
             self.store.upload_pwd_drop(obj)
 
+    async def _keep_bad_gif(self, name, data, problem):
+        """A malformed GIF is never exported: keep its decrypted bytes in quarantine for inspection, and log
+        where the block walk stopped at debug. The caller quarantines the upload for one retry and raises."""
+        log.debug("album export: %s failed the GIF check: %s", name, problem)
+        try:
+            await asyncio.to_thread(self.store.quarantine_bytes, f"bad_{name}", data)
+        except OSError as err:
+            log.warning("album export: malformed GIF %s not kept in quarantine (%s)", name, type(err).__name__)
+
     def _sweep(self):
         """Uploads of earlier requests (late arrivals, crashes): never deleted. Each goes to quarantine; one that is
         plain, or that its recorded pwd does not open, also halts the export (fail closed). Without a working
@@ -569,10 +649,17 @@ class AlbumExport:
                 await asyncio.to_thread(self._keep, arrival, obj, True)
                 raise AlbumError("the pwd proof was not recorded (firmware unknown)")
         if plain:  # not encrypted at rest (the robot had no file key then)
+            if ext == "gif":
+                problem = await asyncio.to_thread(_gif_problem, layer)
+                if problem is not None:
+                    await self._keep_bad_gif(name, layer, problem)
+                    await asyncio.to_thread(self._keep, arrival, obj, True)
+                    raise AlbumError(f"bad_gif: {name} is a truncated or malformed GIF")
             await asyncio.to_thread(self._done_with, arrival, obj)
             return layer
         try:
             key = await self._file_key()
+            bad = None  # (decrypted bytes, reason): magic matched but the GIF block stream did not
             for d in (layer, raw):
                 try:
                     plain = await asyncio.to_thread(cbc_decrypt, d, key, self._iv)
@@ -583,9 +670,17 @@ class AlbumExport:
                 if plain.startswith(MAGIC[ext]):
                     if d is raw:  # the ECB step passed by chance (about 1 in 256): no pwd layer after all
                         await self._halt(f"{name} arrived without the pwd encryption", arrival, plain, e, obj)
-                        raise Unencrypted(name)
+                        raise Unencrypted(name)  # before the GIF check: a bad GIF without the pwd layer halts too
+                    if ext == "gif":
+                        problem = await asyncio.to_thread(_gif_problem, plain)
+                        if problem is not None:
+                            bad = (plain, problem)
+                            continue
                     await asyncio.to_thread(self._done_with, arrival, obj)
                     return plain
+            if bad is not None:
+                await self._keep_bad_gif(name, bad[0], bad[1])
+                raise AlbumError(f"bad_gif: {name} is a truncated or malformed GIF")
             raise AlbumError("not a JPEG or GIF after decryption")
         except Unencrypted:
             raise

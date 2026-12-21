@@ -35,6 +35,8 @@ Block the robot from the internet in your router. Real-time video needs this: wh
 
 Block the traffic, not DNS. The robot checks that it is online by looking up and contacting well-known sites (seen here: `www.wikipedia.org`, `www.bing.com`, `www.x.com`, `time.windows.com`; other robots are reported to use `facebook.com`). Some robots that fail these checks for long enough turn their Wi-Fi off and may forget their pairing. Keep the robot's DNS server answering every name normally, apart from the vendor names pointed at Home Assistant, and only block its connections to the internet. A V50 set up this way has stayed online for almost a week with the block on. If DNS stops answering, the firmware's DNS check also falls back to public resolvers (`8.8.8.8`, `223.5.5.5`).
 
+A Dreame r9419h was also seen asking `114.114.114.114` directly when the router was slow to answer, and using `www.google.com` as its connectivity check; a resolver that refuses or NXDOMAINs `www.google.com` can look like "no internet" to the robot. Redirect (DNAT) the robot's UDP 53 traffic to your resolver rather than blocking it, so the robot still gets answers when it falls back; see `docs/CONNECTIVITY.md` for the hosts observed.
+
 ## Options
 
 - `advertise_host`: the IP address of your Home Assistant host (`<HA_IP>`), as the robot sees it. Empty = the host's primary address, shown on the setup page.

@@ -509,6 +509,7 @@ def test_intelligent_stain_cleaning_needs_obstacle_bit():
     ("IT,HE,DE", "KO", ["italian", "hebrew", "german", "korean"], "korean"),  # 7.10 not in the list stays shown
     ("EN,XY", "EN", ["english", "xy"], "english"),  # a code without a name shows lower case
     ("EN, de,,FR;", "EN", ["english"], "english"),  # odd items dropped
+    ("EN,DE,FR", "DE", ["english", "german", "french"], "german"),  # the list drives options, 7.10 the state
     ("", "", list(st.LANGUAGES), "default"),  # nothing usable: today's fixed list
     (None, "FR", list(st.LANGUAGES), "french"),
 ])

@@ -4,7 +4,7 @@ Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history
 
 ## 0.3.20.1 (bumdlebore fork)
 
-Upstream 0.3.17 to 0.3.20 merged into the fork. Both added a way to choose the DNS server the setup check asks: upstream's `dns_check_resolver` option and the fork's lookup of Home Assistant's DNS server (0.3.16.2). The option wins when it is set; otherwise the check asks Home Assistant's DNS server, and without one the default gateway. Test: `test_dns_check_resolver_option_wins_over_the_hosts_dns_server` (tests/test_fork_dns_check.py).
+Upstream 0.3.17 to 0.3.20 merged into the fork, plus upstream's unreleased commits through `bb9ec9c`: a soon retry after a failed property poll ([#53](https://github.com/JustAnotherPU/mova-local-ha/pull/53)), the voice listen-language block read at connect, pet GIF validation in the album, photo export counting `waiting_for_task` on the dock as finished, the Dreame DNS fallback hint on the setup check, and the `card/` dashboard card (not part of the add-on). Both added a way to choose the DNS server the setup check asks: upstream's `dns_check_resolver` option and the fork's lookup of Home Assistant's DNS server (0.3.16.2). The option wins when it is set; otherwise the check asks Home Assistant's DNS server, and without one the default gateway. Test: `test_dns_check_resolver_option_wins_over_the_hosts_dns_server` (tests/test_fork_dns_check.py).
 
 ## 0.3.20
 
