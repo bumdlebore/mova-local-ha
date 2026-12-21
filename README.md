@@ -27,7 +27,7 @@ The robot stays on its stock firmware. To go back to the vendor cloud, you turn 
 
 ## Highlights
 
-- **Cleaning:** rooms, zones, go to point, spot clean, suction and mop modes, CleanGenius, shortcuts and schedules.
+- **Cleaning:** rooms (also by Home Assistant area with `vacuum.clean_area`, from Home Assistant 2026.5), zones, go to point, spot clean, suction and mop modes, CleanGenius, shortcuts and schedules.
 - **Map editing with a safety net:** no-go zones, walls, thresholds, carpets, furniture, room types, merge and split. The add-on backs up the map before every edit, and the restore was proven byte for byte on the robot.
 - **Station:** mop washing and drying, auto-empty, dust bag drying, detergent settings.
 - **Camera:** real-time video (864x480, 15 fps) through a peer-to-peer client written in plain Python, near-live clips, remote driving, camera patrols.
@@ -50,7 +50,7 @@ Developed and tested on a MOVA V50 Ultra, firmware 4.3.9. Users run it on other 
 </tr>
 </table>
 
-The clips show my own dashboard card in a browser demo with simulated states and a made-up apartment. The card is not in this repository yet. Everything it does goes through the entities this add-on publishes.
+The clips show my own dashboard card in a browser demo with simulated states and a made-up apartment. The card is in [card/](card/README.md). Everything it does goes through the entities this add-on publishes.
 
 ## How it works
 
@@ -128,7 +128,7 @@ The debug endpoint has no password. It answers only through Home Assistant ingre
 
 - One firmware tested (V50 Ultra, 4.3.9). Several robots on one add-on: option `extra_robots`.
 - No firmware updates while the robot is local.
-- No real-time video during Do Not Disturb. After an add-on restart, video takes two to six minutes to come back, and now and then a stream opens with no picture.
+- No real-time video during Do Not Disturb. After an add-on restart, video takes two to six minutes to come back: the robot reconnects its Wi-Fi when the add-on goes away, and its video service registers again a minute or more later. Now and then a stream opens with no picture.
 - Undoing a room type does not last: the robot puts the old type back after the next clean. Restoring a map backup is the real undo.
 
 More in [docs/TESTED.md](docs/TESTED.md#known-limits).
@@ -160,18 +160,19 @@ The project is developed and tested on a MOVA V50 Ultra (`mova.vacuum.r2582a`, f
 | MOVA E40 Ultra | | Reddit (firmware 4.3.9_1801) |
 | Dreame X50 Ultra (US) | `dreame.vacuum.r2489k` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
 | Dreame X50 Ultra (EU) | `dreame.vacuum.r9538a` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
+| Dreame X50 Master (EU) | `dreame.vacuum.r9434j` | [PR #44](https://github.com/JustAnotherPU/mova-local-ha/pull/44) (firmware 4.3.9_3872, real-time video with `hub_gateway: on`) |
 | Dreame X60 Ultra (EU) | | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2) |
 | Dreame (L-series Pro Ultra) | `dreame.vacuum.r9419h` | [#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2), [#6](https://github.com/JustAnotherPU/mova-local-ha/pull/6) |
 | Dreame | `dreame.vacuum.r2338a` | [#10](https://github.com/JustAnotherPU/mova-local-ha/issues/10) |
 | Dreame X40 Ultra | `dreame.vacuum.r2449a` | a user's write-up |
 
-Dreame robots need `vendor: dreame` and `broker_port: 19973` ([docs/DOCKER.md](docs/DOCKER.md#dreame-robots)). Video works differently from model to model: near-live video works on the EU X50, not yet on the US X50 (#2). If you try another model, please open an issue with the result, good or bad.
+Dreame robots need `vendor: dreame` and `broker_port: 19973` ([docs/DOCKER.md](docs/DOCKER.md#dreame-robots)). Video works differently from model to model: near-live video works on the EU X50, not yet on the US X50 (#2). Real-time video needs the robot to take a new video licence, and the P10 Pro Ultra (#23) and the US X50 keep their old one: the setup page says so after the switch. If you try another model, please open an issue with the result, good or bad.
 </details>
 
 <details>
 <summary><b>Where is the dashboard card from the screenshots?</b></summary>
 
-It isn't public yet. It still needs a simple way to export your own floor plan. The add-on works with any Home Assistant card in the meantime.
+In [card/](card/README.md), with install steps and a script that exports your own floor plan from the add-on. It works with any robot the add-on runs, MOVA or Dreame; the station picture is the MOVA V50's. The add-on also works with any other Home Assistant card.
 </details>
 
 <details>
@@ -193,6 +194,7 @@ No. The add-on publishes its own entities. Version 0.1 used [Tasshack dreame-vac
 | [docs/EXTRAS.md](docs/EXTRAS.md) | Schedules, voice packs, speech and other extras |
 | [docs/RULES.md](docs/RULES.md) | Safety rules and config options |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | What the robot sends and expects |
+| [docs/CONNECTIVITY.md](docs/CONNECTIVITY.md) | Hosts a Dreame robot was seen contacting, and what to block |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 
 ## Development

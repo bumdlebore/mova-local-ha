@@ -11,6 +11,11 @@ Enums left out on purpose: upstream's internal indices of `DreameVacuumProperty`
 ## Notes from extraction
 
 - DreameVacuumPropertyMapping: ['VOICE_ASSISTANT_LANGUAGE', 'LISTEN_LANGUAGE_TYPE'] share siid/id (7, 10)
+- Listen-language block (7.10/7.15): 7.10 `listen_language_type` / `voice_assistant_language` is the
+  selected value, 7.15 `listen_language` is the option list (comma-separated codes, e.g. `EN,DE,...`).
+  Both are read at connect (`robot.py` `EXTRA`), which also covers `discovery_set: extras` where the
+  settings select is not published (the compat path serves `iotstatus/props`). 7.16
+  `listen_language_status` is the switch status and is not read (no consumer).
 
 ## Properties
 

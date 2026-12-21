@@ -219,6 +219,9 @@ def test_room_from_the_saved_map_with_float_positions(tmp_path, monkeypatch):
     ({(2, 1): (8, 0), (3, 2): (2, 0), (4, 7): (0, 0), (4, 25): (2, 0)}, True),  # drying after the wash
     ({(2, 1): (35, 0), (3, 2): (3, 0), (4, 7): (0, 0)}, True),  # dust bag drying, charge complete (live 08/12: 3 h after a clean)
     ({(2, 1): (35, 0), (3, 2): (1, 0), (4, 7): (1, 0)}, False),  # dust bag drying in the middle of a task
+    ({(2, 1): (29, 0), (3, 2): (1, 0)}, True),  # waiting for a task or the next charging slot, on the dock
+    ({(2, 1): (29, 0), (3, 2): (2, 0)}, False),  # waiting for a task, off the dock
+    ({(2, 1): (29, 0), (3, 2): (1, 0), (4, 7): (1, 0)}, False),  # waiting on the dock in the middle of a task
     ({(2, 1): (6, 0), (3, 2): (1, 0), (4, 7): (1, 0)}, False),  # charging in the middle of a task
     ({(2, 1): (9, 0), (3, 2): (1, 0), (4, 25): (1, 0)}, False),  # washing
     ({(2, 1): (1, 0)}, False),  # sweeping
@@ -243,6 +246,23 @@ def test_state_cached_before_the_last_connect_is_never_finished(tmp_path):
     ex, ctx, _ = make(tmp_path, [ob(PHOTO)])
     ex.connected_at = lambda: T0  # reconnected after the docked values were cached (time 0)
     assert ex.due(ctx, 0) is False and ex.due(ctx, 10 * photo_export.SETTLE) is False
+
+
+def test_the_value_it_waits_for_is_named_and_logged_once(tmp_path, caplog):
+    fresh = {k: (v, 5000) for k, (v, _) in DOCKED.items()}
+    assert photo_export.stale(fresh, 4.0) is None
+    blocked = {**fresh, (4, 17): (0, 3000)}  # an optional value from before the reconnect (#21)
+    assert photo_export.stale(blocked, 4.0) == "4.17"
+    assert photo_export.stale({k: v for k, v in fresh.items() if k != (3, 2)}, 4.0) == "3.2"  # required, absent
+    ex, ctx, _ = make(tmp_path, cache=blocked)
+    ex.connected_at = lambda: 4.0
+    with caplog.at_level(logging.INFO, logger="mova_local.photo_export"):
+        assert ex.due(ctx, 0) is False and ex.due(ctx, 10) is False
+    assert ex.status()["waiting_for"] == "4.17"
+    assert caplog.text.count("waiting for property 4.17") == 1
+    ctx.cache[(4, 17)] = (0, 6000)
+    assert ex.due(ctx, 20) is False and ex.status()["waiting_for"] is None
+    assert ex.due(ctx, 20 + photo_export.SETTLE) is True
 
 
 def test_due_once_at_start_and_after_each_task(tmp_path):
@@ -312,7 +332,7 @@ def test_event_is_published_once_and_not_retained(tls_files, tmp_path, monkeypat
             sent = [p for p in ha.pubs if p.topic == topic]
             assert len(sent) == 1 and not sent[0].retain and topic not in ha.retained
             assert json.loads(sent[0].payload) == {"event_type": "pet", "type": 158, "file": "x.jpg"}
-            assert app.photo_export.status() == {"exported": 0, "error": None, "last_upload_failed": None,
+            assert app.photo_export.status() == {"exported": 0, "error": None, "waiting_for": None, "last_upload_failed": None,
                                                  "requests_held_until": None}
     asyncio.run(go())
 

@@ -5,6 +5,7 @@ import logging
 import pytest
 from conftest import DID, MODEL, UID, Client, running
 
+from mova_local import entities
 from mova_local.broker import Broker, RobotOffline
 from mova_local.config import Config
 from mova_local.guard import DEBUG, INTERNAL, RELAY, Denied, Guard
@@ -285,7 +286,7 @@ def test_core_poll_after_connect_and_dev_start(tls_files, tmp_path):
             assert seen == list(CORE)
             cmd = await ctrl(c)  # EXTRAS §4.5: the extras list, read right after the core
             assert [(p["siid"], p["piid"]) for p in cmd["params"]] == list(EXTRA) == \
-                [(8, 2), (27, 8), (27, 10), (27, 11), (7, 2), (7, 3)]
+                [(8, 2), (27, 8), (27, 10), (27, 11), (7, 2), (7, 3), (7, 10), (7, 15)]
             await reply(c, cmd["id"], items_for(cmd, {k: 1 for k in EXTRA}))
             await asyncio.sleep(0.05)
             assert robot.state()["properties"]["3.1"] == 77
@@ -295,6 +296,47 @@ def test_core_poll_after_connect_and_dev_start(tls_files, tmp_path):
             await c.publish(PAIR, dumps({"id": 9, "data": {"method": "dev_start", "params": {}}}))
             assert (await c.recv()).topic == RESULT
             assert (await ctrl(c))["params"][0]["siid"] == CORE[0][0]  # read again after dev_start
+    run(go())
+
+
+@pytest.mark.parametrize("discovery_set, entity", [("extras", False), ("all", True)])
+def test_voice_language_pairs_on_extras_connect_and_all_safety_poll(
+        tls_files, tmp_path, monkeypatch, discovery_set, entity):
+    """7.10/7.15 are read at connect for extras (the compat path) and, for all, a provider poll keeps
+    them in the timed safety poll instead of being deduped away by entity_pairs()."""
+    import dataclasses
+    from types import SimpleNamespace
+    from mova_local import robot as r
+
+    monkeypatch.setattr(r, "SAFETY_IDLE", 0.2)
+    monkeypatch.setattr(r, "SAFETY_BUSY", 0.2)
+
+    async def go():
+        b = Broker(DID)
+        cfg = dataclasses.replace(CFG, discovery_set=discovery_set)
+        robot = Robot(b, Guard(Store(tmp_path)), cfg, clock=lambda: NOW, poll_delay=0.3,
+                      providers=(SimpleNamespace(poll=((7, 10), (7, 15))),))
+        async with running(tls_files, broker=b) as (_, port):
+            c = await Client.open(port, ROBOT)
+            await c.subscribe(CTRL, RESULT)
+            for block in [r.CORE, r.EXTRA] + ([r.ENTITY] if entity else []):
+                seen = []
+                while len(seen) < len(block):
+                    cmd = await ctrl(c)
+                    seen += [(p["siid"], p["piid"]) for p in cmd["params"]]
+                    await reply(c, cmd["id"], items_for(cmd, {(3, 2): 1, (4, 7): 0}))
+                assert seen == list(block)  # EXTRA carries 7.10/7.15; no duplicate provider pairs
+                if block is r.EXTRA:
+                    assert {(7, 10), (7, 15)} <= set(seen)
+            if not entity:
+                await c.nothing(0.5)  # extras: no ENTITY block and no timed poll
+                return
+            seen, want = [], list(r.CORE) + list(r.ENTITY) + [(7, 10), (7, 15)]
+            while len(seen) < len(want):
+                cmd = await ctrl(c)
+                seen += [(p["siid"], p["piid"]) for p in cmd["params"]]
+                await reply(c, cmd["id"], items_for(cmd, {(3, 2): 1, (4, 7): 0}))
+            assert seen == want
     run(go())
 
 
@@ -378,6 +420,70 @@ def test_safety_poll_one_at_a_time(tls_files, tmp_path, monkeypatch):
     run(go())
 
 
+def test_failed_poll_retries_after_poll_retry_not_the_safety_tick(tls_files, tmp_path, monkeypatch):
+    """A read that fails right after a reconnect (the robot answers dev_start at once but get_properties a little
+    later) is tried again after POLL_RETRY, not SAFETY_IDLE. Otherwise the cache stays stale and `polled` False
+    for the whole idle interval (observed fw 4.3.9: ~5 min after the daily reconnect)."""
+    from mova_local import robot as r
+
+    async def go():
+        b = Broker(DID)
+        robot = Robot(b, Guard(Store(tmp_path)), CFG_ALL, clock=lambda: NOW, poll_delay=0)
+        monkeypatch.setattr(r, "SAFETY_IDLE", 30.0)  # must not be reached
+        monkeypatch.setattr(r, "SAFETY_BUSY", 30.0)
+        monkeypatch.setattr(r, "POLL_RETRY", 0.1)  # the retry the failed read uses
+        async with running(tls_files, broker=b) as (_, port):
+            c = await Client.open(port, ROBOT)
+            await c.subscribe(CTRL, RESULT)
+            docked = {(3, 2): 1, (4, 7): 0, (4, 1): 6}
+            # first read fails: the robot answers the first CORE block with an error (stands in for the TimeoutError
+            # seen live; both land in the same `failed` path, and an error reply avoids the 8 s call timeout here)
+            first = await ctrl(c)
+            assert first["params"][0]["siid"] == r.CORE[0][0]
+            await c.publish(RECV, dumps({"id": first["id"], "data": {"id": first["id"], "error": {"code": -1}}}))
+            assert not robot.polled
+            t0 = asyncio.get_running_loop().time()
+            # the retry comes after POLL_RETRY, well before SAFETY_IDLE; answer it in full this time
+            for block in (r.CORE, r.EXTRA, r.ENTITY):
+                seen = []
+                while len(seen) < len(block):
+                    cmd = await ctrl(c)
+                    seen += [(p["siid"], p["piid"]) for p in cmd["params"]]
+                    await reply(c, cmd["id"], items_for(cmd, docked))
+                assert seen == list(block)
+            assert asyncio.get_running_loop().time() - t0 < 20  # not the 30 s SAFETY_IDLE
+            await asyncio.sleep(0.05)
+            assert robot.polled  # the full read completed on the retry
+            c.close()
+    run(go())
+
+
+def test_a_failed_poll_that_keeps_failing_backs_off_to_the_safety_tick(tls_files, tmp_path, monkeypatch):
+    """A read that keeps failing (an error the robot repeats, a guard denial) is tried again after POLL_RETRY, then
+    after twice that, up to the safety tick, not every POLL_RETRY forever."""
+    from mova_local import robot as r
+
+    async def go():
+        b = Broker(DID)
+        robot = Robot(b, Guard(Store(tmp_path)), CFG_ALL, clock=lambda: NOW, poll_delay=0)
+        monkeypatch.setattr(r, "SAFETY_IDLE", 0.8)
+        monkeypatch.setattr(r, "SAFETY_BUSY", 0.8)
+        monkeypatch.setattr(r, "POLL_RETRY", 0.2)
+        async with running(tls_files, broker=b) as (_, port):
+            c = await Client.open(port, ROBOT)
+            await c.subscribe(CTRL, RESULT)
+            times = []
+            for _ in range(5):
+                cmd = await ctrl(c)
+                times.append(asyncio.get_running_loop().time())
+                await c.publish(RECV, dumps({"id": cmd["id"], "data": {"id": cmd["id"], "error": {"code": -1}}}))
+            gaps = [t1 - t0 for t0, t1 in zip(times, times[1:])]  # about 0.2, 0.4, 0.8, 0.8
+            assert gaps[0] < 0.35 and 0.3 < gaps[1] < 0.6 and gaps[2] > 0.65 and 0.65 < gaps[3] < 1.2, gaps
+            assert not robot.polled
+            c.close()
+    run(go())
+
+
 def test_each_new_robot_message_type_is_logged_once(caplog):
     import logging
     from mova_local.robot import Robot
@@ -392,3 +498,41 @@ def test_each_new_robot_message_type_is_logged_once(caplog):
             r._on_publish("/status/1000000001/x/m/eu/", b'{"id":1,"data":{"method":"event_occured","params":{}}}')
     lines = [m for m in caplog.messages if "first robot publish" in m]
     assert len(lines) == 2 and "event_occured" in lines[1] and "data keys ['method', 'params']" in lines[1]
+
+
+def test_a_property_the_robot_lacks_is_marked_absent_until_a_value_comes(tls_files, tmp_path):
+    """entities.absent: an error code or an item left out of the answer marks it; a later value clears the mark."""
+    pairs = [(28, 1), (4, 23), (30, 9)]
+
+    async def body(b, robot, c):
+        task = asyncio.create_task(robot.get_properties(pairs, timeout=2))
+        cmd = await ctrl(c)
+        items = [i for i in items_for(cmd, {(4, 23): 0x030000}) if i["piid"] != 9]  # 28.1: code -1; 30.9: left out
+        items.append({"did": DID, "siid": [30], "piid": {}, "code": 0, "value": 1})  # robot data: never a crash
+        await reply(c, cmd["id"], items)
+        await task
+        assert entities.absent(robot.cache, (28, 1)) and entities.absent(robot.cache, (30, 9))
+        assert not entities.absent(robot.cache, (4, 23)) and (28, 1) not in robot.cache
+        task = asyncio.create_task(robot.get_properties([(28, 1)], timeout=2))
+        cmd = await ctrl(c)
+        await reply(c, cmd["id"], items_for(cmd, {(28, 1): 16}))
+        await task
+        assert robot.cache[(28, 1)][0] == 16 and not entities.absent(robot.cache, (28, 1))
+    with_robot(tls_files, tmp_path, body)
+
+
+def test_l10_ultra_error_items_without_a_piid_mark_28_1_absent(tls_files, tmp_path):
+    """The reply an L10 Ultra (dreame.vacuum.r2257o, fw 4.3.9) gave to this read, items and keys in its order: the
+    error items carry no piid, so only "left out of the answer" marks 28.1 and 28.46."""
+    async def body(b, robot, c):
+        task = asyncio.create_task(robot.get_properties([(28, 1), (4, 23), (28, 46)], timeout=2))
+        cmd = await ctrl(c)
+        assert [(p["siid"], p["piid"]) for p in cmd["params"]] == [(28, 1), (4, 23), (28, 46)]
+        await reply(c, cmd["id"], [{"siid": 28, "did": DID, "code": -1},
+                                   {"siid": 4, "did": DID, "piid": 23, "value": 196611, "code": 0},
+                                   {"siid": 28, "did": DID, "code": -1}])
+        await task
+        assert entities.absent(robot.cache, (28, 1)) and entities.absent(robot.cache, (28, 46))
+        assert robot.cache[(4, 23)][0] == 196611 and not entities.absent(robot.cache, (4, 23))
+        assert (28, 1) not in robot.cache and (28, 46) not in robot.cache
+    with_robot(tls_files, tmp_path, body)

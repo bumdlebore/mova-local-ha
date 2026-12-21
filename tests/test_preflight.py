@@ -157,6 +157,22 @@ def test_advertise_host_forwarded_fails_with_a_foreign_bind_host_or_the_hub():
     assert (r.ok, r.outcome) == (False, "bind_not_local")
     r = run(pf.check_advertise_host("192.0.2.1", bind_host="0.0.0.0", hub=True))
     assert (r.ok, r.outcome) == (False, "hub_needs_local") and "STUN" in r.message
+    assert "bind_host" in r.message
+
+
+def test_advertise_host_forwarded_passes_with_the_hub_on_a_local_bind_host():
+    r = run(pf.check_advertise_host("192.0.2.1", bind_host="127.0.0.1", hub=True))
+    assert (r.ok, r.outcome) == (True, "ok")
+
+
+@pytest.mark.parametrize("bind_host,outcome", [
+    ("", "ok"), ("0.0.0.0", "ok"), ("192.0.2.1", "ok"), ("192.0.2.2", "bind_differs"), ("198.51.100.7", "bind_not_local"),
+])
+@pytest.mark.parametrize("hub", [False, True])
+def test_local_advertise_host_with_bind_host(monkeypatch, bind_host, outcome, hub):
+    monkeypatch.setattr(pf, "is_local", lambda ip: ip.startswith("192.0.2."))
+    r = run(pf.check_advertise_host("192.0.2.1", bind_host=bind_host, hub=hub))
+    assert (r.ok, r.outcome) == (outcome == "ok", outcome)
 
 
 def test_advertise_host_unset_suggests_discovered(monkeypatch):
@@ -419,6 +435,21 @@ def test_robot(stats, ok, outcome):
     assert (r.id, r.ok, r.outcome) == ("robot", ok, outcome)
 
 
+def test_robot_failure_names_dreame_dns_fallbacks():
+    """docs/CONNECTIVITY.md: the r9419h asks 114.114.114.114 and 8.8.8.8 directly when the
+    router is slow, so a local DNS override alone does not keep it local."""
+    r = run(pf.check_robot(_stats(), vendor="dreame"))
+    assert r.outcome == "no_connection"
+    assert "114.114.114.114" in r.message and "8.8.8.8" in r.message
+    assert "r9419h" in r.message and "redirect its UDP 53" in r.message
+
+
+def test_robot_failure_mova_has_no_dreame_hint():
+    r = run(pf.check_robot(_stats(), vendor="mova"))
+    assert r.outcome == "no_connection"
+    assert "114.114.114.114" not in r.message and "8.8.8.8" not in r.message
+
+
 def test_robot_watch_sees_late_connect():
     stats = _stats()
 
@@ -545,6 +576,13 @@ def test_run_all_hub_off_leaves_hub_checks_out():
     ids = [r.id for r in res]
     assert ids == ["advertise_host", "certificate", "robot", "ha_mqtt", "entity_ids"]
     json.dumps([r.as_dict() for r in res])
+
+
+def test_run_all_threads_vendor_into_the_robot_hint():
+    res = run(pf.run_all(_ctx(vendor="dreame", broker_stats=_stats())))
+    r = next(r for r in res if r.id == "robot")
+    assert r.outcome == "no_connection"
+    assert "114.114.114.114" in r.message and "8.8.8.8" in r.message
 
 
 def test_run_all_with_everything(keys, monkeypatch):

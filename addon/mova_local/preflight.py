@@ -26,7 +26,8 @@ Inputs are injected; this module imports nothing else from mova_local. What W pa
 Checks and outcome codes:
     python_psk          ok | python_too_old | no_psk_api | self_test_failed | self_test_not_run
     port:<n>/<proto>    ok | in_use | permission_denied | address_not_local | bind_error
-    advertise_host      ok | unset | invalid | loopback | not_local | bind_error
+    advertise_host      ok | unset | invalid | loopback | not_local | bind_error | bind_not_local | bind_differs
+                        | hub_needs_local
     dns:<name>          ok | timeout | nxdomain | wrong_answer | server_error | bad_reply | unreachable | invalid_name
     dns                 no_resolver   (one result instead of the per-name ones)
     certificate         ok | not_set | not_found | unreadable | cert_invalid | key_invalid | key_encrypted
@@ -94,6 +95,7 @@ class Context:
     broker_port: int = 19974
     vendor_port: int = 0  # broker port this vendor's robots were seen to dial; 0 = no hint
     entity_id_check: bool = True
+    vendor: str = "mova"  # docs/CONNECTIVITY.md: a Dreame robot leaks DNS to public resolvers on its own
 
 
 # ---------------------------------------------------------------- Python and PSK (C2)
@@ -229,16 +231,22 @@ async def check_advertise_host(host, bind_host="", hub=False):
         local = is_local(host)
     except OSError as e:
         return fail("bind_error", f"{host} could not be tested", errno=errno.errorcode.get(e.errno, str(e.errno)))
-    if not local and bind_host:  # a port forward or a bridge container: the robot reaches us through it
+    # not local: a port forward or a bridge container, the robot reaches us through it
+    if bind_host and (not local or bind_host not in ("0.0.0.0", host)):
         try:
             bind_ok = bind_host == "0.0.0.0" or is_local(bind_host)
         except OSError:
             bind_ok = False
         if not bind_ok:
             return fail("bind_not_local", f"bind_host {bind_host} is not an address of this machine")
-        if hub:
+        if local:
+            return fail("bind_differs", f"advertise_host {host} and bind_host {bind_host} are different addresses of "
+                                        f"this machine: the robot is told {host}, but uploads, DNS and real-time video "
+                                        f"listen on {bind_host}. Leave bind_host empty, or set advertise_host to "
+                                        f"{bind_host} if the robot can reach it")
+        if hub and bind_host == "0.0.0.0":
             return fail("hub_needs_local", f"{host} is not an address of this machine, and the built-in hub's STUN "
-                                           "port binds advertise_host: real-time video needs it local")
+                                           "port needs one address to bind: set bind_host to this machine's address")
         return Result("advertise_host", True, "ok",
                       f"{host} is not an address of this machine; listening on {bind_host}", {})
     if not local:
@@ -416,7 +424,7 @@ async def check_certificate(cert_file, key_file, now=None):
 
 # ---------------------------------------------------------------- robot reachable (D2 step 3)
 
-async def check_robot(stats, wait=0.0, poll=1.0, broker_port=19974, vendor_port=0):
+async def check_robot(stats, wait=0.0, poll=1.0, broker_port=19974, vendor_port=0, vendor="mova"):
     """Reads the broker counters now, or watches up to `wait` seconds for the robot's CONNECT."""
     if stats is None:
         return Result("robot", False, "broker_not_running", "the robot broker is not running", {})
@@ -436,9 +444,11 @@ async def check_robot(stats, wait=0.0, poll=1.0, broker_port=19974, vendor_port=
                       "the robot completed TLS but sent no MQTT CONNECT that was accepted", detail)
     hint = f" (this vendor's robots seen so far dial {vendor_port}: check broker_port)" \
         if vendor_port and vendor_port != broker_port else ""
+    dreame_hint = "; the robot also asks 114.114.114.114 and 8.8.8.8 directly (seen on an r9419h): " \
+        "redirect its UDP 53 to your resolver (see addon/README.md)" if vendor == "dreame" else ""
     return Result("robot", False, "no_connection",
                   f"no connection from the robot: check its DNS answers and that a firewall does not block {broker_port}"
-                  + hint, detail)
+                  + hint + dreame_hint, detail)
 
 
 # ---------------------------------------------------------------- HA MQTT
@@ -530,7 +540,7 @@ async def run_all(ctx):
                                       port=ctx.dns_port, timeout=ctx.dns_timeout, overrides=ctx.dns_overrides)))
     jobs += [("certificate", check_certificate(ctx.cert_file, ctx.key_file)),
              ("robot", check_robot(ctx.broker_stats, wait=ctx.robot_wait, broker_port=ctx.broker_port,
-                                   vendor_port=ctx.vendor_port)),
+                                   vendor_port=ctx.vendor_port, vendor=ctx.vendor)),
              ("ha_mqtt", check_ha_mqtt(ctx.mqtt_probe))]
     jobs.append(("entity_ids", check_entity_ids(ctx.entity_owner) if ctx.entity_id_check else skipped_entity_ids()))
     if hub is not None:
